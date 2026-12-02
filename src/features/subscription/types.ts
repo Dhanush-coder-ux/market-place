@@ -72,6 +72,9 @@ export interface SubscriptionData {
   plan_name: string;
   billing_cycle: "monthly" | "annual" | "biennial" | string;
   status: "trialing" | "active" | "past_due" | "cancelled" | "expired" | "trial_available";
+  is_expired?: boolean;
+  is_exempt?: boolean;
+  auto_renew?: boolean;
   trial_days_remaining?: number;
   trial_started_at?: string;
   trial_ends_at?: string;

@@ -976,32 +976,9 @@ const PricingPlansPage: React.FC<PricingPlansPageProps> = ({ isEmbedded = false 
   };
 
   const handleDownloadAllInvoices = () => {
-    const list = transactions.length > 0 ? transactions : [
-      {
-        id: "mock_tx_1",
-        receipt: "SUB-100412",
-        razorpay_order_id: "order_mock_001",
-        razorpay_payment_id: "pay_mock_001",
-        amount: 999,
-        plan_id: "basic",
-        billing_cycle: "monthly",
-        created_at: "2026-09-15T00:00:00Z",
-        status: "paid"
-      },
-      {
-        id: "mock_tx_2",
-        receipt: "SUB-100388",
-        razorpay_order_id: "order_mock_002",
-        razorpay_payment_id: "pay_mock_002",
-        amount: 999,
-        plan_id: "basic",
-        billing_cycle: "monthly",
-        created_at: "2026-08-15T00:00:00Z",
-        status: "paid"
-      }
-    ];
+    if (transactions.length === 0) return;
 
-    const html = generateStatementHtml(list, shopName, shopId);
+    const html = generateStatementHtml(transactions, shopName, shopId);
     const win = window.open("", "_blank");
     if (win) {
       win.document.write(html);
@@ -1291,8 +1268,10 @@ const PricingPlansPage: React.FC<PricingPlansPageProps> = ({ isEmbedded = false 
                   {curPlanObj?.name}{" "}
                   {currentSub?.status === "expired" ? (
                     <span className="act expired">EXPIRED</span>
-                  ) : currentSub?.status === "trialing" ? (
-                    <span className="act" style={{ background: "rgba(254,240,138,0.2)", borderColor: "rgba(254,240,138,0.4)", color: "#fef08a" }}>TRIAL</span>
+                  ) : currentSub?.is_exempt ? (
+                    <span className="act">EXEMPT ACCESS</span>
+                  ) : currentSub?.status === "trialing" || currentSub?.status === "trial_available" ? (
+                    <span className="act" style={{ background: "rgba(254,240,138,0.2)", borderColor: "rgba(254,240,138,0.4)", color: "#fef08a" }}>14-DAY TRIAL</span>
                   ) : (
                     <span className="act">ACTIVE</span>
                   )}
@@ -1301,9 +1280,15 @@ const PricingPlansPage: React.FC<PricingPlansPageProps> = ({ isEmbedded = false 
                 <div className="rn">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><rect x="3" y="5" width="18" height="16" rx="2" /><line x1="16" y1="3" x2="16" y2="7" /><line x1="8" y1="3" x2="8" y2="7" /><line x1="3" y1="11" x2="21" y2="11" /></svg>
                   {currentSub?.status === "expired" ? (
-                    <span>Expired on <b style={{ color: '#fff', marginLeft: '3px' }}>{actualUsage.renewalDate || "Recently"}</b> — Please renew to unlock features</span>
+                    <span>Expired on <b style={{ color: '#fff', marginLeft: '3px' }}>{actualUsage.renewalDate || "Recently"}</b> — Payment required to continue</span>
+                  ) : currentSub?.is_exempt ? (
+                    <span>Subscription exempt — <b style={{ color: '#fff', marginLeft: '3px' }}>Unlimited access</b></span>
+                  ) : currentSub?.status === "trialing" || currentSub?.status === "trial_available" ? (
+                    <span>14-day free trial ends on <b style={{ color: '#fff', marginLeft: '3px' }}>{actualUsage.renewalDate || "Soon"}</b> (no auto-charge)</span>
+                  ) : currentSub?.cancel_at_period_end ? (
+                    <span>Plan ends on <b style={{ color: '#fff', marginLeft: '3px' }}>{actualUsage.renewalDate || "End of cycle"}</b> (cancellation scheduled)</span>
                   ) : (
-                    <span>Renews automatically on <b style={{ color: '#fff', marginLeft: '3px' }}>{actualUsage.renewalDate || "Next month"}</b></span>
+                    <span>Current period ends on <b style={{ color: '#fff', marginLeft: '3px' }}>{actualUsage.renewalDate || "Next cycle"}</b> (manual renewal)</span>
                   )}
                 </div>
                 <div className="btns">
@@ -1678,30 +1663,63 @@ const PricingPlansPage: React.FC<PricingPlansPageProps> = ({ isEmbedded = false 
         )}
 
         {/* ===== BILLING HISTORY TAB ===== */}
-        {activeTab === "history" && (
+        {activeTab === "history" && (() => {
+          const paidCount = transactions.filter((t: any) => ["paid", "captured", "success"].includes(String(t.status || "").toLowerCase())).length;
+          const unpaidCount = transactions.length - paidCount;
+          const isTrialStatus = currentSub?.status === "trialing" || currentSub?.status === "trial_available";
+          const isExpiredStatus = currentSub?.status === "expired";
+          const periodLabel = isExpiredStatus
+            ? "Expired On"
+            : currentSub?.is_exempt
+            ? "Access Type"
+            : isTrialStatus
+            ? "Trial Ends"
+            : "Period Ends";
+          const periodSub = isExpiredStatus
+            ? "Payment required to unlock"
+            : currentSub?.is_exempt
+            ? "Exempt account (unlimited)"
+            : isTrialStatus
+            ? "No auto-charge after trial"
+            : currentSub?.cancel_at_period_end
+            ? "Cancellation scheduled"
+            : "Manual renewal (no auto-debit)";
+
+          return (
           <div className="space-y-6">
             <div className="hist-stats">
               <div className="hstat-card">
-                <div className="hstat-lbl">Active Subscription</div>
+                <div className="hstat-lbl">{isExpiredStatus ? "Subscription Status" : "Current Plan"}</div>
                 <div className="hstat-val">{curPlanObj?.name || "Basic Plan"}</div>
-                <div className="hstat-sub">{inr(curPrice || 0)} / {billingCycle} · {currentSub?.status?.toUpperCase() || "ACTIVE"}</div>
+                <div className="hstat-sub">
+                  {inr(curPrice || 0)} / {billingCycle} ·{" "}
+                  {currentSub?.is_exempt ? "EXEMPT" : isTrialStatus ? "14-DAY TRIAL" : (currentSub?.status?.toUpperCase() || "TRIAL")}
+                </div>
               </div>
               <div className="hstat-card">
-                <div className="hstat-lbl">Next Renewal</div>
-                <div className="hstat-val">{actualUsage.renewalDate || "Next Month"}</div>
-                <div className="hstat-sub">Auto-renewal enabled</div>
+                <div className="hstat-lbl">{periodLabel}</div>
+                <div className="hstat-val">{currentSub?.is_exempt ? "Unlimited" : (actualUsage.renewalDate || "—")}</div>
+                <div className="hstat-sub">{periodSub}</div>
               </div>
               <div className="hstat-card">
                 <div className="hstat-lbl">Total Invoices</div>
-                <div className="hstat-val">{transactions.length > 0 ? transactions.length : 2}</div>
-                <div className="hstat-sub">All payments settled</div>
+                <div className="hstat-val">{transactions.length}</div>
+                <div className="hstat-sub">
+                  {transactions.length === 0
+                    ? "No invoices recorded"
+                    : unpaidCount === 0
+                    ? "All payments settled"
+                    : `${paidCount} paid · ${unpaidCount} pending`}
+                </div>
               </div>
             </div>
 
             <div className="card">
               <div className="ch">
                 <div><div className="t">Billing History &amp; Invoices</div><div className="s">Download official tax invoices and payment receipts</div></div>
-                <a className="lnk" style={{ cursor: "pointer" }} onClick={handleDownloadAllInvoices}>Download all</a>
+                {transactions.length > 0 && (
+                  <a className="lnk" style={{ cursor: "pointer" }} onClick={handleDownloadAllInvoices}>Download all</a>
+                )}
               </div>
               <div className="pb-table-wrap">
               <table>
@@ -1737,33 +1755,19 @@ const PricingPlansPage: React.FC<PricingPlansPageProps> = ({ isEmbedded = false 
                       </tr>
                     ))
                   ) : (
-                    <>
-                      <tr>
-                        <td>15 Sep 2026</td>
-                        <td className="mono" style={{ color: 'var(--brand)', fontWeight: 600 }}>SUB-100412</td>
-                        <td>Basic Plan · Monthly Renewal</td>
-                        <td><span style={{ fontSize: '12px', color: 'var(--muted)', fontWeight: 500 }}>UPI (vaathimart@okaxis)</span></td>
-                        <td className="r mono" style={{ fontWeight: 600 }}>₹999.00</td>
-                        <td><span className="chip paid"><span className="d"></span>Paid</span></td>
-                        <td className="r"><a className="lnk" style={{ cursor: "pointer" }} onClick={() => handleDownloadInvoice({ receipt: "SUB-100412", plan_id: "basic", billing_cycle: "monthly", amount: 999, created_at: "2026-09-15T10:00:00Z" })}>Download</a></td>
-                      </tr>
-                      <tr>
-                        <td>15 Aug 2026</td>
-                        <td className="mono" style={{ color: 'var(--brand)', fontWeight: 600 }}>SUB-100388</td>
-                        <td>Basic Plan · Initial Activation</td>
-                        <td><span style={{ fontSize: '12px', color: 'var(--muted)', fontWeight: 500 }}>UPI (vaathimart@okaxis)</span></td>
-                        <td className="r mono" style={{ fontWeight: 600 }}>₹999.00</td>
-                        <td><span className="chip paid"><span className="d"></span>Paid</span></td>
-                        <td className="r"><a className="lnk" style={{ cursor: "pointer" }} onClick={() => handleDownloadInvoice({ receipt: "SUB-100388", plan_id: "basic", billing_cycle: "monthly", amount: 999, created_at: "2026-08-15T10:00:00Z" })}>Download</a></td>
-                      </tr>
-                    </>
+                    <tr>
+                      <td colSpan={7} style={{ textAlign: "center", padding: "32px 16px", color: "var(--muted)", fontSize: "13px" }}>
+                        No payment invoices yet. Complete a plan checkout to generate your first tax invoice.
+                      </td>
+                    </tr>
                   )}
                 </tbody>
               </table>
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
       </div>
 
       {/* ===== STICKY SUMMARY ===== */}

@@ -1,8 +1,10 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  LayoutGrid, List, X, Inbox, RotateCcw, RefreshCw
+  LayoutGrid, List, X, Inbox, RotateCcw, RefreshCw, Trash2, ShoppingBag
 } from "lucide-react";
+import { useInfiniteScroll } from "@/hooks/useInfiniteScroll";
+import { PaginationFooter, PaginationCountPill } from "@/components/common/PaginationFooter";
 import { useHeader } from "@/context/HeaderContext";
 import OrdersHeader from "../components/OrdersHeader";
 import OrdersCard from "../components/OrdersCard";
@@ -10,8 +12,9 @@ import Drawer from "@/components/common/Drawer";
 import OrderDetailView, { type OrderDetailType } from "../components/OrdersDetailView";
 import { DateFilter } from "../components/DateFilter";
 import SkeletonLoader from "@/components/common/SkeletonLoader";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { useApi } from "@/context/ApiContext";
-import { getShopId, SHOP_ID } from "@/services/endpoints";
+import { ENDPOINTS, getShopId, SHOP_ID } from "@/services/endpoints";
 import { orderApi } from "@/services/api/order";
 import { inventoryApi } from "@/services/api/inventory";
 import { customerApi } from "@/services/api/customer";
@@ -31,20 +34,22 @@ import { buildSerialAssignmentItems } from "../utils/orderSerialHelper";
 
 const Order = () => {
   const navigate = useNavigate();
-  const { setActions } = useHeader();
+  const { setActions, setBottomActions } = useHeader();
   const { showToast } = useToast();
-  const { loading, error, clearError } = useApi();
+  const { loading, error, clearError, postData, getLastError } = useApi();
   const rawId = getShopId() || localStorage.getItem("shop_id") || SHOP_ID || "";
   const currentShopId = rawId && rawId !== "string" ? rawId : "";
   const [customerMap, setCustomerMap] = useState<Record<string, { name: string, phone: string }>>({});
 
-  const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [status, setStatus] = useState("ALL");
   const [isOpen, setIsOpen] = useState(false);
   const [open, setOpen] = useState(false);
   const [dateRange, setDateRange] = useState<{ startDate: Date | null; endDate: Date | null } | null>(null);
   const [viewMode, setViewMode] = useState<"grid" | "list">("list");
   const [selectedOrder, setSelectedOrder] = useState<OrderDetailType | null>(null);
+  const [selectedOrders, setSelectedOrders] = useState<Set<string>>(new Set());
+  const [showBulkDeleteDialog, setShowBulkDeleteDialog] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -234,43 +239,67 @@ const Order = () => {
     }
   };
 
-  // Fetch orders according to the currently active status tab & filters
-  useEffect(() => {
-    if (!currentShopId || currentShopId === "string") return;
-    if (status === "RETURN_REQUESTS") return;
+  // Fetch orders according to the currently active status tab & filters with 100-per-page infinite scroll
+  const fetchPage = useCallback(async (limit: number, offset: number, filters: any) => {
+    if (!filters.shopId || filters.shopId === "string" || filters.status === "RETURN_REQUESTS") {
+      return { items: [], hasMore: false, total: 0 };
+    }
     const params: any = {
-      limit: "50",
-      offset: "1",
+      limit: limit.toString(),
+      offset: offset.toString(),
       origin: "ONLINE",
       online_only: true,
       exclude_offline: true,
+      include_meta: true,
     };
-    if (status && status !== "ALL") params.status = status;
-    if (dateRange?.startDate) {
-      params.from_date = dateRange.startDate.toISOString().split("T")[0];
-    }
-    if (dateRange?.endDate) {
-      params.to_date = dateRange.endDate.toISOString().split("T")[0];
-    }
-    
-    orderApi.getOrdersByShop(currentShopId, params).then((res: any) => {
-      if (res?.data) {
-        let orderList: OrderRecord[] = [];
-        if (Array.isArray(res.data)) {
-          orderList = res.data;
-        } else if (Array.isArray(res.data.datas)) {
-          orderList = res.data.datas;
-        } else if (Array.isArray(res.data.orders)) {
-          orderList = res.data.orders;
-        } else if (typeof res.data === "object") {
-          orderList = [res.data];
-        }
-        setOrders(orderList);
-      } else {
-        setOrders([]);
+    if (filters.status && filters.status !== "ALL") params.status = filters.status;
+    if (filters.fromDate) params.from_date = filters.fromDate;
+    if (filters.toDate) params.to_date = filters.toDate;
+
+    const res: any = await orderApi.getOrdersByShop(filters.shopId, params);
+    let orderList: OrderRecord[] = [];
+    let total = 0;
+    if (res?.data) {
+      if (Array.isArray(res.data)) {
+        orderList = res.data;
+      } else if (Array.isArray(res.data.datas)) {
+        orderList = res.data.datas;
+      } else if (Array.isArray(res.data.orders)) {
+        orderList = res.data.orders;
+      } else if (typeof res.data === "object") {
+        orderList = [res.data];
       }
-    }).catch(console.error);
-  }, [refreshKey, status, dateRange, currentShopId]);
+      total = res.data.total_count ?? res.data.total ?? 0;
+    }
+
+    return {
+      items: orderList,
+      hasMore: total > 0 ? orderList.length === limit && (offset * limit) < total : orderList.length === limit,
+      total,
+    };
+  }, []);
+
+  const orderFilters = useMemo(() => ({
+    shopId: currentShopId,
+    status,
+    fromDate: dateRange?.startDate ? dateRange.startDate.toISOString().split("T")[0] : "",
+    toDate: dateRange?.endDate ? dateRange.endDate.toISOString().split("T")[0] : "",
+    refreshKey,
+  }), [currentShopId, status, dateRange, refreshKey]);
+
+  const {
+    items: orders,
+    loading: ordersLoading,
+    loadingMore,
+    hasMore,
+    loadMore,
+    totalCount,
+    lastElementRef,
+  } = useInfiniteScroll<OrderRecord, typeof orderFilters>({
+    fetchPage,
+    filters: orderFilters,
+    limit: 100,
+  });
 
   const extractApiError = (err: any, fallback: string) => {
     const detail = err?.response?.data?.detail ?? err?.data?.detail ?? err?.detail;
@@ -318,11 +347,6 @@ const Order = () => {
 
     const res = await orderApi.updateOrderStatus(payload);
     if (res) {
-      setOrders((prev) =>
-        prev.map((o) =>
-          o.id === originalOrder.id ? { ...o, status: newStatus, additional_infos: mergedAddInfos } : o
-        )
-      );
       setRefreshKey((k) => k + 1);
       if (isOpen && selectedOrder?.id === originalOrder.id) {
         await handleOpenDetails(originalOrder);
@@ -457,6 +481,107 @@ const Order = () => {
   });
   const filteredOrders = onlineOrders;
 
+  const toggleSelectOrder = useCallback((id: string) => {
+    setSelectedOrders(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const toggleSelectAllOrders = useCallback(() => {
+    const allSelected = filteredOrders.length > 0 && filteredOrders.every(o => selectedOrders.has(o.id));
+    if (allSelected) {
+      setSelectedOrders(new Set());
+    } else {
+      setSelectedOrders(new Set(filteredOrders.map(o => o.id)));
+    }
+  }, [filteredOrders, selectedOrders]);
+
+  useEffect(() => {
+    if (status === "RETURN_REQUESTS" && selectedOrders.size > 0) {
+      setSelectedOrders(new Set());
+    }
+  }, [status, selectedOrders.size]);
+
+  const handleBulkDelete = useCallback(() => {
+    if (selectedOrders.size === 0) return;
+    setShowBulkDeleteDialog(true);
+  }, [selectedOrders.size]);
+
+  const performBulkDelete = useCallback(async () => {
+    if (selectedOrders.size === 0) return;
+    const ids = Array.from(selectedOrders);
+    const targetShopId = getShopId() || currentShopId;
+    setBulkDeleting(true);
+    try {
+      const res: any = await postData(`${ENDPOINTS.ORDERS}/${targetShopId}/bulk-delete`, { ids });
+      if (!res) {
+        showToast(getLastError() || "Failed to delete selected orders.", "error");
+        return;
+      }
+      const resData = res?.data || res;
+      const deletedCount = resData?.deleted_count ?? ids.length;
+      const failedCount = resData?.failed_count ?? 0;
+      const total = resData?.total ?? ids.length;
+
+      if (failedCount === 0) {
+        showToast(`Successfully deleted ${deletedCount} order${deletedCount === 1 ? "" : "s"}.`, "success");
+      } else if (deletedCount > 0) {
+        showToast(`Deleted ${deletedCount} of ${total} orders. ${failedCount} could not be deleted.`, "warning");
+      } else {
+        showToast(`Could not delete selected orders (${failedCount} failed).`, "error");
+      }
+
+      setShowBulkDeleteDialog(false);
+      setSelectedOrders(new Set());
+      window.dispatchEvent(new CustomEvent('clear-api-cache'));
+      setRefreshKey(k => k + 1);
+    } finally {
+      setBulkDeleting(false);
+    }
+  }, [selectedOrders, currentShopId, postData, getLastError, showToast]);
+
+  useEffect(() => {
+    if (status !== "RETURN_REQUESTS" && selectedOrders.size >= 1) {
+      setBottomActions(
+        <div className="flex flex-wrap items-center justify-between gap-2 w-full animate-in fade-in slide-in-from-right-4 duration-300">
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            <div className="w-7 h-7 rounded-md bg-blue-500 text-white flex items-center justify-center text-[10px] font-black shrink-0">
+              <ShoppingBag size={14} />
+            </div>
+            <div>
+              <p className="text-[12px] font-bold text-slate-800 leading-tight">
+                Selected {selectedOrders.size} Order{selectedOrders.size === 1 ? "" : "s"}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedOrders(new Set())}
+              className="h-8 px-3 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 font-semibold text-[11px] transition-colors"
+            >
+              Deselect
+            </button>
+            <button
+              type="button"
+              onClick={handleBulkDelete}
+              className="h-8 px-3 rounded-md border border-red-600 bg-red-600 hover:bg-red-700 text-white font-bold text-[11px] transition-colors flex items-center gap-1.5"
+            >
+              <Trash2 size={13} />
+              Delete All
+            </button>
+          </div>
+        </div>
+      );
+    } else {
+      setBottomActions(null);
+    }
+    return () => setBottomActions(null);
+  }, [selectedOrders, status, setBottomActions, handleBulkDelete]);
+
   return (
     <div className="h-full overflow-y-auto bg-slate-50/60 font-sans pb-10">
       <div className="space-y-4">
@@ -488,25 +613,47 @@ const Order = () => {
           counts={statusCounts}
         />
 
-        <div className="flex items-center justify-between pt-2">
-          <p className="text-sm text-slate-500 font-medium">
-            Showing{" "}
-            <span className="font-bold text-slate-800">
-              {status === "RETURN_REQUESTS" ? returnRequests.length : filteredOrders.length}
-            </span>{" "}
-            {status === "RETURN_REQUESTS" ? "return requests" : "orders"}
-            {dateRange?.startDate && dateRange?.endDate && (
-              <span className="ml-2 text-xs text-blue-600 font-normal">
-                (Filtered by Date)
-                <button
-                  onClick={() => setDateRange(null)}
-                  className="ml-1 text-slate-400 hover:text-red-500 font-bold underline"
-                >
-                  Clear
-                </button>
-              </span>
+        <div className="flex items-center justify-between pt-2 gap-3 flex-wrap">
+          <div className="flex items-center gap-3 flex-wrap">
+            {status !== "RETURN_REQUESTS" && filteredOrders.length > 0 && (
+              <label className="inline-flex items-center gap-2 px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 cursor-pointer select-none shadow-2xs hover:bg-slate-50 transition-colors">
+                <input
+                  type="checkbox"
+                  checked={filteredOrders.length > 0 && filteredOrders.every(o => selectedOrders.has(o.id))}
+                  onChange={toggleSelectAllOrders}
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500/20 cursor-pointer w-4 h-4"
+                />
+                <span>Select All</span>
+              </label>
             )}
-          </p>
+            {status !== "RETURN_REQUESTS" ? (
+              <div className="flex items-center gap-2 flex-wrap">
+                <PaginationCountPill
+                  loadedCount={orders.length}
+                  totalCount={Math.max(orders.length, totalCount || orders.length)}
+                  filteredCount={filteredOrders.length}
+                  isFilteredNarrowed={filteredOrders.length !== orders.length}
+                  itemLabel="orders"
+                  icon={<ShoppingBag size={13} className="text-slate-500 shrink-0" />}
+                />
+                {dateRange?.startDate && dateRange?.endDate && (
+                  <span className="text-xs text-blue-600 font-normal">
+                    (Filtered by Date)
+                    <button
+                      onClick={() => setDateRange(null)}
+                      className="ml-1 text-slate-400 hover:text-red-500 font-bold underline"
+                    >
+                      Clear
+                    </button>
+                  </span>
+                )}
+              </div>
+            ) : (
+              <p className="text-sm text-slate-500 font-medium">
+                Showing <span className="font-bold text-slate-800">{returnRequests.length}</span> return requests
+              </p>
+            )}
+          </div>
 
           <div className="flex items-center bg-white border border-slate-200 rounded-lg p-1 shadow-sm">
             <button
@@ -564,27 +711,92 @@ const Order = () => {
               </div>
             )}
           </div>
-        ) : loading ? (
+        ) : (loading || ordersLoading) && orders.length === 0 ? (
           <div className="p-3">
             <SkeletonLoader variant="card" rows={6} />
           </div>
         ) : filteredOrders.length > 0 ? (
-          <div className={viewMode === "grid" ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4" : "flex flex-col gap-3"}>
-            {filteredOrders.map((order) => {
-              const cardData = toCardShape(order, customerMap);
-              const allowReturn = !isReturnDisallowedStatus(cardData.status);
-              return (
-                <OrdersCard
-                  key={order.id}
-                  order={cardData}
-                  setIsOpen={() => handleOpenDetails(order)}
-                  viewMode={viewMode}
-                  onStatusChange={(newStatus) => handleStatusChange(newStatus, order)}
-                  onRequestReturn={allowReturn ? () => setRequestReturnModalOrder(order) : undefined}
-                  onVerifyDelivery={() => setVerifyingOrder({ id: order.id, shopId: (order as any).shop_id || currentShopId, billNo: cardData.billNo, customerName: cardData.customerName })}
-                />
-              );
-            })}
+          <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+            <div className="p-3">
+              <div className={viewMode === "grid" ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4" : "flex flex-col gap-3"}>
+                {filteredOrders.map((order) => {
+                  const cardData = toCardShape(order, customerMap);
+                  const allowReturn = !isReturnDisallowedStatus(cardData.status);
+                  const isSelected = selectedOrders.has(order.id);
+                  if (viewMode === "grid") {
+                    return (
+                      <div
+                        key={order.id}
+                        className={`flex flex-col rounded-lg transition-all ${isSelected ? "ring-2 ring-blue-500 bg-blue-50/20" : ""}`}
+                      >
+                        <div
+                          onClick={(e) => { e.stopPropagation(); toggleSelectOrder(order.id); }}
+                          className="flex items-center justify-between px-3.5 py-2 bg-slate-50/90 border border-b-0 border-slate-200 rounded-t-lg cursor-pointer select-none"
+                        >
+                          <label
+                            className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleSelectOrder(order.id)}
+                              onClick={(e) => e.stopPropagation()}
+                              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500/20 cursor-pointer w-4 h-4"
+                            />
+                            <span>Select Order</span>
+                          </label>
+                          <span className="text-[11px] font-mono text-slate-400">{cardData.billNo}</span>
+                        </div>
+                        <OrdersCard
+                          order={cardData}
+                          setIsOpen={() => handleOpenDetails(order)}
+                          viewMode={viewMode}
+                          onStatusChange={(newStatus) => handleStatusChange(newStatus, order)}
+                          onRequestReturn={allowReturn ? () => setRequestReturnModalOrder(order) : undefined}
+                          onVerifyDelivery={() => setVerifyingOrder({ id: order.id, shopId: (order as any).shop_id || currentShopId, billNo: cardData.billNo, customerName: cardData.customerName })}
+                        />
+                      </div>
+                    );
+                  }
+                  return (
+                    <div
+                      key={order.id}
+                      className={`flex items-center gap-2.5 rounded-lg transition-all ${isSelected ? "ring-2 ring-blue-500 bg-blue-50/20 p-1 -m-1" : ""}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectOrder(order.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500/20 cursor-pointer w-4 h-4 shrink-0 ml-1"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <OrdersCard
+                          order={cardData}
+                          setIsOpen={() => handleOpenDetails(order)}
+                          viewMode={viewMode}
+                          onStatusChange={(newStatus) => handleStatusChange(newStatus, order)}
+                          onRequestReturn={allowReturn ? () => setRequestReturnModalOrder(order) : undefined}
+                          onVerifyDelivery={() => setVerifyingOrder({ id: order.id, shopId: (order as any).shop_id || currentShopId, billNo: cardData.billNo, customerName: cardData.customerName })}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div ref={lastElementRef} className="h-4 w-full" />
+            </div>
+            <PaginationFooter
+              loadedCount={orders.length}
+              totalCount={Math.max(orders.length, totalCount || orders.length)}
+              filteredCount={filteredOrders.length}
+              isFilteredNarrowed={filteredOrders.length !== orders.length}
+              itemLabel="orders"
+              hasMore={hasMore}
+              loadingMore={loadingMore}
+              onLoadMore={loadMore}
+            />
           </div>
         ) : (
           <div className="flex flex-col items-center justify-center bg-white rounded-lg border border-slate-200 shadow-sm py-20 gap-3">
@@ -631,8 +843,6 @@ const Order = () => {
         billNo={verifyingOrder?.billNo || ""}
         customerName={verifyingOrder?.customerName || ""}
         onVerified={() => {
-          // Update order status in local state to DELIVERED
-          setOrders(prev => prev.map(o => o.id === verifyingOrder?.id ? { ...o, status: "DELIVERED" } : o));
           setVerifyingOrder(null);
           setRefreshKey(k => k + 1);
         }}
@@ -664,6 +874,17 @@ const Order = () => {
         submitting={acceptSubmitting}
         errorMsg={acceptError}
         onConfirm={handleConfirmSerialAccept}
+      />
+
+      <ConfirmDialog
+        isOpen={showBulkDeleteDialog}
+        onClose={() => !bulkDeleting && setShowBulkDeleteDialog(false)}
+        onConfirm={performBulkDelete}
+        title="Delete Selected Orders"
+        description={`Are you sure you want to delete ${selectedOrders.size} selected order${selectedOrders.size === 1 ? "" : "s"}? This action cannot be undone.`}
+        confirmText={`Delete ${selectedOrders.size} Order${selectedOrders.size === 1 ? "" : "s"}`}
+        loading={bulkDeleting}
+        type="danger"
       />
     </div>
   );

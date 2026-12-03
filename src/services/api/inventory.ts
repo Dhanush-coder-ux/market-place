@@ -146,16 +146,26 @@ export const inventoryApi = {
   /**
    * Get inventories for a specific shop — main list endpoint.
    * Backend: GET /inventories/by/shop/{shop_id}
-   * Params: query, limit, offset, active, include_serialno
+   * Params: query, limit, offset, active, include_serialno, include_meta, exclude_non_tracking
    */
   getInventoriesByShop: async (shopId: string, params?: {
     query?: string;
+    q?: string;
     limit?: string;
     offset?: string;
     active?: string;
     include_serialno?: string;
+    include_meta?: string;
+    exclude_non_tracking?: string;
+    from_date?: string;
+    to_date?: string;
+    stock_status?: string;
+    exclude_outofstock?: string;
+    exclude_lowstock?: string;
+    exclude_stock?: string;
   }) => {
-    return await apiClient.get(`${INV}/by/shop/${shopId}`, params);
+    const resolvedShopId = shopId || getShopId() || (typeof window !== "undefined" ? localStorage.getItem("shop_id") : "") || SHOP_ID;
+    return await apiClient.get(`${INV}/by/shop/${resolvedShopId}`, params);
   },
 
   /**
@@ -198,12 +208,12 @@ export const inventoryApi = {
       const resolvedShopId = getShopId() || (typeof window !== "undefined" ? localStorage.getItem("shop_id") : "") || SHOP_ID;
       const response = await apiClient.get(`${INV}/by/shop/${resolvedShopId}`, params);
 
-      // Response: { detail: {...}, data: [...] }  OR raw array
+      // Response: { detail: {...}, data: [...] } OR { detail: {...}, data: { inventories: [...] } } OR raw array
       const items: any[] = Array.isArray(response)
         ? response
         : Array.isArray(response?.data)
           ? response.data
-          : (response?.datas ?? response?.inventories ?? []);
+          : (response?.data?.inventories ?? response?.data?.datas ?? response?.datas ?? response?.inventories ?? []);
 
       return items.map((i: any) => {
         const priceInfos  = i.pricing_infos  || i.price_infos  || {};

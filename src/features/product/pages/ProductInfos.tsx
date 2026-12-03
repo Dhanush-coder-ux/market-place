@@ -18,10 +18,11 @@ import { useInfiniteScroll } from "@/hooks/useInfiniteScroll";
 import { useToast } from "@/context/ToastContext";
 import { ColumnPicker } from "@/components/common/ColumnPicker";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { PaginationFooter, PaginationCountPill } from "@/components/common/PaginationFooter";
 import { GradientButton, SearchBar, Button } from "@/components/ui";
 import { StatCard } from "@/components/common/StatsCard";
 import SkeletonLoader from "@/components/common/SkeletonLoader";
-import { ENDPOINTS, SHOP_ID } from "@/services/endpoints";
+import { ENDPOINTS, getShopId } from "@/services/endpoints";
 import type { InventoryRecord } from "@/types/api";
 import { RightSidebarFilter } from "@/components/common/RightSidebarFilter";
 import { ReusableSelect } from "@/components/ui/ReusableSelect";
@@ -1278,7 +1279,7 @@ const ProductInfos = () => {
   };
 
   const { setActions, setBottomActions } = useHeader();
-  const { getData, postData, deleteData, error, clearError } = useApi();
+  const { getData, postData, deleteData, error, clearError, getLastError } = useApi();
   const { showToast } = useToast();
 
   const [activeKpi, setActiveKpi] = useState("All Products");
@@ -1314,7 +1315,9 @@ const ProductInfos = () => {
   }, [searchTerm]);
 
   useEffect(() => {
-    getData(`${ENDPOINTS.INVENTORIES}/by/shop/${SHOP_ID}`, { shop_id: SHOP_ID, limit: "10000", offset: "1" }).then((res) => {
+    const currentShopId = getShopId();
+    if (!currentShopId) return;
+    getData(`${ENDPOINTS.INVENTORIES}/by/shop/${currentShopId}`, { shop_id: currentShopId, limit: "10000", offset: "1" }).then((res) => {
       if (res) {
         const data: InventoryRecord[] = Array.isArray(res?.data)
           ? res.data
@@ -1402,10 +1405,12 @@ const ProductInfos = () => {
   }, [setActions, navigate, isCleanMode, isRefreshing, handleRefresh]);
 
   const fetchPage = useCallback(async (limit: number, offset: number, filters: any) => {
+    const currentShopId = getShopId();
     const params: Record<string, string> = {
-      shop_id: SHOP_ID,
+      shop_id: currentShopId,
       limit: limit.toString(),
       offset: offset.toString(),
+      include_meta: "true",
     };
     if (filters.search) params.q = filters.search;
 
@@ -1417,20 +1422,23 @@ const ProductInfos = () => {
       params.exclude_tracking = "true";
     }
 
-    const res = await getData(`${ENDPOINTS.INVENTORIES}/by/shop/${SHOP_ID}`, params, {
+    const res = await getData(`${ENDPOINTS.INVENTORIES}/by/shop/${currentShopId}`, params, {
       cacheKey: offset === 1 ? "products-list" : undefined,
     });
 
     let itemsRaw: InventoryRecord[] = [];
+    let total = 0;
     if (res) {
       itemsRaw = Array.isArray(res?.data)
         ? res.data
         : (res?.data?.inventories ?? (Array.isArray(res?.datas) ? res.datas : (res?.datas?.inventories ?? [])));
+      total = res?.data?.total_count ?? res?.data?.total ?? (res as any)?.total_count ?? (res as any)?.total ?? 0;
     }
 
     return {
       items: itemsRaw,
-      hasMore: itemsRaw.length === limit,
+      hasMore: total > 0 ? itemsRaw.length === limit && (offset * limit) < total : itemsRaw.length === limit,
+      total,
     };
   }, [getData]);
 
@@ -1445,6 +1453,7 @@ const ProductInfos = () => {
     loading,
     loadingMore,
     hasMore,
+    totalCount,
     lastElementRef,
     loadMore,
   } = useInfiniteScroll<InventoryRecord, typeof infiniteFilters>({
@@ -1452,6 +1461,18 @@ const ProductInfos = () => {
     filters: infiniteFilters,
     limit: 100,
   });
+
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 768px)");
+    const update = () => setIsMobile(!mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
 
   useEffect(() => {
     const keys = new Set<string>();
@@ -1473,15 +1494,6 @@ const ProductInfos = () => {
     setAvailableKeys(sortKeys(Array.from(keys).filter((key) => !hiddenProductColumns.has(key))));
   }, [products]);
 
-  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
-    if (scrollHeight - scrollTop - clientHeight < 300) {
-      if (hasMore && !loading && !loadingMore) {
-        loadMore();
-      }
-    }
-  };
-
   const toggleSelectProduct = (id: string) => {
     setSelectedProducts(prev => {
       const next = new Set(prev);
@@ -1497,8 +1509,13 @@ const ProductInfos = () => {
   const handleDelete = async () => {
     if (!productToDelete) return;
     try {
+      const currentShopId = getShopId();
+      if (!currentShopId) {
+        showToast("Shop ID not found", "error");
+        return;
+      }
       const res = await deleteData(
-        `${ENDPOINTS.INVENTORIES}/${SHOP_ID}/${productToDelete.id}`
+        `${ENDPOINTS.INVENTORIES}/${currentShopId}/${productToDelete.id}`
       );
       if (res) {
         showToast("Product deleted successfully", "success");
@@ -1526,10 +1543,21 @@ const ProductInfos = () => {
     if (selectedProducts.size === 0) return;
     setIsBulkDeleteDialogOpen(false);
     try {
+      const currentShopId = getShopId();
+      if (!currentShopId) {
+        showToast("Shop ID not found", "error");
+        return;
+      }
       const res: any = await postData(
-        `${ENDPOINTS.INVENTORIES}/${SHOP_ID}/bulk-delete`,
+        `${ENDPOINTS.INVENTORIES}/${currentShopId}/bulk-delete`,
         { ids: Array.from(selectedProducts) }
       );
+      if (!res) {
+        const errMsg = getLastError();
+        clearError();
+        showToast(errMsg || "You are not authorized or failed to delete selected products.", "error");
+        return;
+      }
       const resData = res?.data || res;
       const deletedCount = resData?.deleted_count ?? 0;
       const failedCount = resData?.failed_count ?? 0;
@@ -1557,7 +1585,7 @@ const ProductInfos = () => {
   };
 
   useEffect(() => {
-    if (selectedProducts.size > 1) {
+    if (selectedProducts.size >= 1) {
       setBottomActions(
         <div className="flex items-center justify-between w-full animate-in fade-in slide-in-from-right-4 duration-300">
           <div className="flex items-center gap-3">
@@ -1565,7 +1593,9 @@ const ProductInfos = () => {
               <Package size={14} />
             </div>
             <div>
-              <p className="text-[12px] font-bold text-slate-800 leading-tight">Selected {selectedProducts.size} Products</p>
+              <p className="text-[12px] font-bold text-slate-800 leading-tight">
+                Selected {selectedProducts.size} {selectedProducts.size === 1 ? "Product" : "Products"}
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -1600,6 +1630,7 @@ const ProductInfos = () => {
     } else {
       setBottomActions(null);
     }
+    return () => setBottomActions(null);
   }, [selectedProducts, setBottomActions, navigate]);
 
   const availableCategories = useMemo(() => {
@@ -1802,11 +1833,15 @@ const ProductInfos = () => {
         />
         <div className="flex-1" />
 
-        {searchTerm && (
-          <span className="text-[11px] text-slate-400 font-medium shrink-0">
-            {filteredProducts.length} result
-            {filteredProducts.length !== 1 ? "s" : ""}
-          </span>
+        {(!loading || products.length > 0) && (
+          <PaginationCountPill
+            loadedCount={products.length}
+            totalCount={Math.max(products.length, totalCount || summaryStats.total || products.length)}
+            filteredCount={filteredProducts.length}
+            isFilteredNarrowed={filteredProducts.length !== products.length}
+            itemLabel="products"
+            icon={<Package size={13} className="text-slate-500 shrink-0" />}
+          />
         )}
       </div>
 
@@ -1921,7 +1956,7 @@ const ProductInfos = () => {
       <div className="bg-white rounded-lg shadow-sm border border-slate-100 min-w-0 overflow-hidden flex flex-col flex-1 min-h-0 mt-2">
 
         {/* Mobile Card View */}
-        <div onScroll={handleScroll} className="md:hidden flex-1 overflow-y-auto p-2.5 space-y-2.5">
+        <div className="md:hidden flex-1 overflow-y-auto p-2.5 space-y-2.5">
           {filteredProducts.length === 0 ? (
             <div className="py-16 text-center flex flex-col items-center gap-2">
               {searchTerm ? (
@@ -1944,7 +1979,7 @@ const ProductInfos = () => {
               )}
             </div>
           ) : (
-            filteredProducts.map((p: any, index: number) => {
+            filteredProducts.map((p: any) => {
                 const pDatas = p.additional_infos || p.datas || {};
                 const imgRaw = p.image_url || p.image || pDatas.image_url || pDatas.image || p.images?.[0];
                 const imgSrc = Array.isArray(imgRaw) ? imgRaw[0] : imgRaw;
@@ -1959,7 +1994,6 @@ const ProductInfos = () => {
                 return (
                   <div
                     key={`mob-prod-${p.id}`}
-                    ref={(typeof window !== "undefined" && window.innerWidth < 768) && index === filteredProducts.length - 1 ? lastElementRef : null}
                     onClick={() => navigate(`/product/${p.id}`)}
                     className={`rounded-xl border p-3 transition-all active:scale-[0.99] cursor-pointer ${
                       isSelected ? "border-blue-400 bg-blue-50/30" : "border-slate-200 bg-white shadow-xs"
@@ -2067,11 +2101,11 @@ const ProductInfos = () => {
               );
             })
           )}
-          <div ref={(typeof window !== "undefined" && window.innerWidth < 768) ? lastElementRef : null} className="h-4 w-full" />
+          <div ref={isMobile ? lastElementRef : null} className="h-4 w-full" />
         </div>
 
       {/* Table */}
-      <div onScroll={handleScroll} className="hidden md:block overflow-x-auto overflow-y-auto flex-1">
+      <div className="hidden md:block overflow-x-auto overflow-y-auto flex-1">
           <table className="w-full text-left border-collapse whitespace-nowrap text-sm">
 
             {/* Sticky header */}
@@ -2171,11 +2205,10 @@ const ProductInfos = () => {
                   </td>
                 </tr>
               ) : (
-                filteredProducts.map((p, index) => (
+                filteredProducts.map((p) => (
                   <ProductRow
                     key={p.id}
                     p={p}
-                    innerRef={!(typeof window !== "undefined" && window.innerWidth < 768) && index === filteredProducts.length - 1 ? lastElementRef : null}
                     isSelected={selectedProducts.has(p.id)}
                     onSelect={(prod) => toggleSelectProduct(prod.id)}
                     isExpanded={expandedRows.has(p.id)}
@@ -2190,7 +2223,7 @@ const ProductInfos = () => {
               )}
             </tbody>
           </table>
-          <div ref={!(typeof window !== "undefined" && window.innerWidth < 768) ? lastElementRef : null} className="h-4 w-full" />
+          <div ref={!isMobile ? lastElementRef : null} className="h-4 w-full" />
           {loadingMore && (
             <div className="py-3 text-center text-xs text-slate-500 font-medium">
               Loading more products...
@@ -2200,16 +2233,23 @@ const ProductInfos = () => {
 
         {/* Footer */}
         {!loading && products.length > 0 && (
-          <div className="border-t border-slate-50 px-4 py-2 flex items-center justify-between">
-            <span className="text-[11px] text-slate-400 font-medium">
-              {filteredProducts.length} of {Math.max(products.length, summaryStats.total)} product
-              {Math.max(products.length, summaryStats.total) !== 1 ? "s" : ""}
-              {hasMore ? " (scroll for more)" : " (all loaded)"}
-            </span>
-            <span className="text-[11px] text-slate-300 font-medium">
-              {expandedRows.size > 0 && `${expandedRows.size} expanded`}
-            </span>
-          </div>
+          <PaginationFooter
+            loadedCount={products.length}
+            totalCount={Math.max(products.length, totalCount || summaryStats.total || products.length)}
+            filteredCount={filteredProducts.length}
+            isFilteredNarrowed={filteredProducts.length !== products.length}
+            itemLabel="products"
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            onLoadMore={loadMore}
+            extraLeft={
+              expandedRows.size > 0 ? (
+                <span className="text-[11px] text-slate-400 font-medium">
+                  · {expandedRows.size} expanded
+                </span>
+              ) : null
+            }
+          />
         )}
       </div>
 

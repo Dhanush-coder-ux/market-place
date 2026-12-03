@@ -14,11 +14,12 @@ import { useHeader } from "@/context/HeaderContext";
 import { GradientButton, SearchBar, Button } from "@/components/ui";
 import { useBusinessApi } from "@/context/BusinessApiContext";
 import { useApi } from "@/context/ApiContext";
-import { ENDPOINTS, SHOP_ID } from "@/services/endpoints";
+import { ENDPOINTS, getShopId } from "@/services/endpoints";
 import { StatCard } from "@/components/common/StatsCard";
 import { RightSidebarFilter } from "@/components/common/RightSidebarFilter";
 import { useInfiniteScroll } from "@/hooks/useInfiniteScroll";
 import { useToast } from "@/context/ToastContext";
+import { PaginationFooter, PaginationCountPill } from "@/components/common/PaginationFooter";
 
 const fmt = (n: number) => `₹${n.toLocaleString("en-IN")}`;
 
@@ -47,7 +48,7 @@ const CustomerList = () => {
     setTimeout(() => setIsRefreshing(false), 800);
   }, []);
 
-  const { getData, postData } = useApi();
+  const { getData, postData, getLastError, clearError } = useApi();
   const [isBulkDeleteDialogOpen, setIsBulkDeleteDialogOpen] = useState(false);
   const [analyticsStats, setAnalyticsStats] = useState<any>(null);
   const [summaryStats, setSummaryStats] = useState<{ total: number; outstanding: number }>({
@@ -57,7 +58,9 @@ const CustomerList = () => {
   const [selectedCustomerForPayment, setSelectedCustomerForPayment] = useState<any>(null);
 
   useEffect(() => {
-    getData(ENDPOINTS.ANALYTICS_CUSTOMER_OVERALL, { shop_id: localStorage.getItem('shop_id') || SHOP_ID })
+    const targetShopId = getShopId();
+    if (!targetShopId) return;
+    getData(ENDPOINTS.ANALYTICS_CUSTOMER_OVERALL, { shop_id: targetShopId })
       .then((res) => {
         const data = res?.data ?? res;
         if (data) {
@@ -66,8 +69,8 @@ const CustomerList = () => {
       })
       .catch(() => {});
 
-    customer.getCustomersByShopId(localStorage.getItem('shop_id') || SHOP_ID, {
-      shop_id: localStorage.getItem('shop_id') || SHOP_ID,
+    customer.getCustomersByShopId(targetShopId, {
+      shop_id: targetShopId,
       limit: "100",
       offset: "1"
     }).then((res) => {
@@ -117,10 +120,12 @@ const CustomerList = () => {
 
   /* ── Fetch Page ── */
   const fetchPage = useCallback(async (limit: number, offset: number, filters: any) => {
+    const targetShopId = getShopId();
     const params: any = {
-      shop_id: localStorage.getItem('shop_id') || SHOP_ID,
+      shop_id: targetShopId,
       limit: limit.toString(),
-      offset: offset.toString()
+      offset: offset.toString(),
+      include_meta: "true",
     };
     
     if (filters.search) params.q = filters.search;
@@ -129,20 +134,23 @@ const CustomerList = () => {
     if (filters.filterOutstanding === "Outstanding") params.exclude_non_outstanding = true;
     if (filters.filterOutstanding === "Cleared") params.exclude_outstanding = true;
 
-    const res = await customer.getCustomersByShopId(localStorage.getItem('shop_id') || SHOP_ID, params);
+    const res = await customer.getCustomersByShopId(targetShopId, params);
 
     let fetchedStats = null;
     if (res?.data?.overall_datas) {
       fetchedStats = res.data.overall_datas;
     }
 
-    const dataList = Array.isArray(res?.data) ? res.data : (res?.data?.datas ?? []);
+    const dataList = Array.isArray(res?.data)
+      ? res.data
+      : (res?.data?.customers ?? res?.data?.datas ?? []);
+    const total = res?.data?.total_count ?? res?.data?.total ?? fetchedStats?.total_customers ?? 0;
 
     return {
       items: dataList,
-      hasMore: dataList.length === limit,
+      hasMore: total > 0 ? dataList.length === limit && (offset * limit) < total : dataList.length === limit,
       stats: fetchedStats,
-      total: fetchedStats?.total_customers || 0
+      total
     };
   }, [customer]);
 
@@ -158,17 +166,20 @@ const CustomerList = () => {
   const { items: filteredCustomers, loading, loadingMore, hasMore, loadMore, totalCount, lastElementRef } = useInfiniteScroll({
     fetchPage,
     filters: apiFilters,
-    limit: 50
+    limit: 100
   });
 
-  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
-    if (scrollHeight - scrollTop - clientHeight < 350 && hasMore && !loading && !loadingMore) {
-      loadMore();
-    }
-  };
-
-  const isMobile = typeof window !== "undefined" && window.innerWidth < 768;
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 768px)");
+    const update = () => setIsMobile(!mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
 
   const activeFilters = useMemo(() => {
     let count = 0;
@@ -204,12 +215,22 @@ const CustomerList = () => {
   const handleBulkDeleteConfirm = async () => {
     if (selectedCustomers.size === 0) return;
     setIsBulkDeleteDialogOpen(false);
-    const targetShopId = localStorage.getItem('shop_id') || SHOP_ID;
+    const targetShopId = getShopId();
+    if (!targetShopId) {
+      showToast("Shop ID not found", "error");
+      return;
+    }
     try {
       const res: any = await postData(
         `${ENDPOINTS.CUSTOMERS}/${targetShopId}/bulk-delete`,
         { ids: Array.from(selectedCustomers) }
       );
+      if (!res) {
+        const errMsg = getLastError();
+        clearError();
+        showToast(errMsg || "You are not authorized or failed to delete selected customers.", "error");
+        return;
+      }
       const resData = res?.data || res;
       const deletedCount = resData?.deleted_count ?? 0;
       const failedCount = resData?.failed_count ?? 0;
@@ -232,7 +253,12 @@ const CustomerList = () => {
   const handleDeleteCustomer = async (id: string) => {
     if (!window.confirm("Are you sure you want to delete this customer?")) return;
     try {
-      await customer.deleteCustomer(localStorage.getItem('shop_id') || SHOP_ID, id);
+      const targetShopId = getShopId();
+      if (!targetShopId) {
+        showToast("Shop ID not found", "error");
+        return;
+      }
+      await customer.deleteCustomer(targetShopId, id);
       showToast("Customer deleted successfully", "success");
       setSelectedCustomers(prev => {
         const next = new Set(prev);
@@ -246,7 +272,7 @@ const CustomerList = () => {
   };
 
   useEffect(() => {
-    if (selectedCustomers.size > 1) {
+    if (selectedCustomers.size >= 1) {
       setBottomActions(
         <div className="flex items-center justify-between w-full animate-in fade-in slide-in-from-right-4 duration-300">
           <div className="flex items-center gap-3">
@@ -254,13 +280,15 @@ const CustomerList = () => {
               C
             </div>
             <div>
-              <p className="text-[12px] font-bold text-slate-800 leading-tight">Selected {selectedCustomers.size} Customers</p>
+              <p className="text-[12px] font-bold text-slate-800 leading-tight">
+                Selected {selectedCustomers.size} {selectedCustomers.size === 1 ? "Customer" : "Customers"}
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
             <button
               onClick={handleBulkDelete}
-              className="h-8 px-3 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-red-650 font-bold text-[11px] transition-colors flex items-center gap-1.5"
+              className="h-8 px-3 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 font-bold text-[11px] transition-colors flex items-center gap-1.5"
             >
               <Trash2 size={13} />
               Delete All
@@ -271,6 +299,7 @@ const CustomerList = () => {
     } else {
       setBottomActions(null);
     }
+    return () => setBottomActions(null);
   }, [selectedCustomers, setBottomActions]);
 
   if (loading && filteredCustomers.length === 0 && !searchTerm && !debouncedSearch) {
@@ -286,7 +315,7 @@ const CustomerList = () => {
       <div className="flex-1 flex flex-col min-h-0 gap-2.5 font-sans w-full overflow-hidden relative">
 
       {/* ── KPI Row ── */}
-      <div className="flex gap-3 pb-1 overflow-x-auto scrollbar-none">
+      <div className="flex gap-3 pb-1 overflow-x-auto scrollbar-none shrink-0">
         <StatCard
           label="All Customers"
           value={analyticsStats?.total_customers ?? summaryStats.total}
@@ -310,7 +339,7 @@ const CustomerList = () => {
       </div>
 
       {/* ── Search & Filter Bar ── */}
-      <div className="flex items-center gap-2 flex-wrap">
+      <div className="flex items-center gap-2 flex-wrap shrink-0">
         <SearchBar
           value={searchTerm}
           onChange={e => setSearchTerm(e.target.value)}
@@ -333,7 +362,16 @@ const CustomerList = () => {
           )}
         </Button>
 
-        <span className="font-mono text-[11px] font-medium text-slate-400 shrink-0">{filteredCustomers.length} {totalCount > 0 ? `/ ${totalCount}` : ''}</span>
+        <div className="ml-auto shrink-0">
+          {(!loading || filteredCustomers.length > 0) && (
+            <PaginationCountPill
+              loadedCount={filteredCustomers.length}
+              totalCount={Math.max(filteredCustomers.length, totalCount || filteredCustomers.length)}
+              itemLabel="customers"
+              icon={<Users size={13} className="text-slate-500 shrink-0" />}
+            />
+          )}
+        </div>
       </div>
 
       {/* ── Filter Sidebar ── */}
@@ -397,15 +435,13 @@ const CustomerList = () => {
       {/* ── Table Card ── */}
       <div className="bg-white rounded-lg shadow-sm border border-slate-100 min-w-0 overflow-hidden flex flex-col flex-1 min-h-0 mt-1">
         {/* Mobile Card View */}
-        <div onScroll={handleScroll} className="md:hidden flex-1 overflow-y-auto p-2.5 space-y-2.5">
+        <div className="md:hidden flex-1 overflow-y-auto p-2.5 space-y-2.5">
           {filteredCustomers.length === 0 ? (
             <div className="py-16 text-center text-sm text-slate-400 font-medium">
               No customers found matching your filters.
             </div>
           ) : (
-            filteredCustomers.map((c: any, idx: number) => {
-              const isLast = idx === filteredCustomers.length - 1;
-              const isMobile = typeof window !== "undefined" && window.innerWidth < 768;
+            filteredCustomers.map((c: any) => {
               const isSelected = selectedCustomers.has(c.id);
               const name = c.name || "Unknown";
               const outstanding = c.outstanding_infos?.amount ?? c.outstanding ?? 0;
@@ -417,7 +453,6 @@ const CustomerList = () => {
               return (
                 <div
                   key={`mob-cust-${c.id}`}
-                  ref={isLast && isMobile ? lastElementRef : undefined}
                   onClick={() => navigate(`/customers/${c.id}`)}
                   className={`rounded-xl border p-3 transition-all active:scale-[0.99] cursor-pointer ${
                     isSelected ? "border-blue-400 bg-blue-50/30" : "border-slate-200 bg-white shadow-xs"
@@ -511,7 +546,7 @@ const CustomerList = () => {
           <div ref={isMobile ? lastElementRef : null} className="h-4 w-full" />
         </div>
 
-        <div onScroll={handleScroll} className="hidden md:block overflow-auto flex-1 scrollbar-thin scrollbar-thumb-slate-100">
+        <div className="hidden md:block overflow-auto flex-1 scrollbar-thin scrollbar-thumb-slate-100">
           <table className="w-full text-left min-w-[700px] border-collapse relative">
             <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_#e2e8f0]">
               <tr>
@@ -548,8 +583,7 @@ const CustomerList = () => {
                   </td>
                 </tr>
               ) : (
-                filteredCustomers.map((c: any, idx: number) => {
-                  const isLast = idx === filteredCustomers.length - 1;
+                filteredCustomers.map((c: any) => {
                   const isSelected = selectedCustomers.has(c.id);
                   const name = c.name || "Unknown";
 
@@ -562,7 +596,6 @@ const CustomerList = () => {
                   return (
                     <tr
                       key={c.id}
-                      ref={isLast && !(typeof window !== "undefined" && window.innerWidth < 768) ? lastElementRef : undefined}
                       className={`group transition-all cursor-default ${isSelected ? "bg-blue-50 border-l-2 border-l-blue-500" : "hover:bg-slate-50/60"}`}
                     >
                       <td className="px-4 py-4 border-b border-slate-200 w-10 text-center">
@@ -673,11 +706,14 @@ const CustomerList = () => {
 
         {/* Footer row count */}
         {!loading && filteredCustomers.length > 0 && (
-          <div className="border-t border-slate-50 px-4 py-2 flex items-center justify-between">
-            <span className="text-[11px] text-slate-400 font-medium">
-              {filteredCustomers.length} of {Math.max(filteredCustomers.length, totalCount || filteredCustomers.length)} customers ({hasMore ? "scroll for more" : "all loaded"})
-            </span>
-          </div>
+          <PaginationFooter
+            loadedCount={filteredCustomers.length}
+            totalCount={Math.max(filteredCustomers.length, totalCount || filteredCustomers.length)}
+            itemLabel="customers"
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            onLoadMore={loadMore}
+          />
         )}
       </div>
       </div>

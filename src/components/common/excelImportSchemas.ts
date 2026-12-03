@@ -496,12 +496,12 @@ export function transformRowToPayload(
     if (!payload.description) payload.description = payload.name || "";
     if (!payload.category_id) payload.category_id = "";
     if (!payload.unit_id) payload.unit_id = "";
+    const trackingEnabled = isStockTrackingEnabled(row, entity);
     if (entity === "product") {
-      if (payload.have_tracking === undefined) payload.have_tracking = true;
+      payload.have_tracking = trackingEnabled;
       payload.stocks = 0;
       payload.is_active = false; // Product list import: always inactive
     } else {
-      const trackingEnabled = isStockTrackingEnabled(row, entity);
       payload.have_tracking = trackingEnabled;
       if (!trackingEnabled) {
         // If stock tracking is false, stock is not needed and ignored even if given
@@ -520,23 +520,24 @@ export function transformRowToPayload(
       };
     if (!payload.gst) payload.gst = "0%";
     if (payload.reorder_point === undefined) payload.reorder_point = 1;
-    if (payload.mrp === undefined || payload.mrp === null || Number(payload.mrp) <= 0) {
-      if (payload.sell_price && Number(payload.sell_price) > 0) {
+    if (entity !== "product" || trackingEnabled) {
+      if (payload.mrp === undefined || payload.mrp === null || Number(payload.mrp) <= 0) {
+        if (payload.sell_price && Number(payload.sell_price) > 0) {
+          payload.mrp = Number(payload.sell_price);
+        }
+      } else if (payload.sell_price && Number(payload.sell_price) > Number(payload.mrp)) {
         payload.mrp = Number(payload.sell_price);
       }
-    } else if (payload.sell_price && Number(payload.sell_price) > Number(payload.mrp)) {
-      payload.mrp = Number(payload.sell_price);
     }
   }
 
   return payload;
 }
 
-export function isStockTrackingEnabled(row: Record<string, any>, entity?: EntityType): boolean {
-  if (entity === "product") return true;
+export function isStockTrackingEnabled(row: Record<string, any>, _entity?: EntityType): boolean {
   const rawTracking = row["have_tracking"];
   if (rawTracking === undefined || rawTracking === null || String(rawTracking).trim() === "") {
-    // Default to true for inventory stocks if not specified
+    // Default to true if not specified
     return true;
   }
   const str = String(rawTracking).trim().toLowerCase();
@@ -552,6 +553,36 @@ function normalizeTokens(name: string): string[] {
   return name.toLowerCase().replace(/[^a-z0-9]/g, " ").split(/\s+/).filter(Boolean);
 }
 
+function levenshteinDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+
+  let prev = Array.from({ length: n + 1 }, (_, i) => i);
+  let curr = new Array<number>(n + 1);
+
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(
+        prev[j] + 1,
+        curr[j - 1] + 1,
+        prev[j - 1] + cost
+      );
+    }
+    [prev, curr] = [curr, prev];
+  }
+  return prev[n];
+}
+
+function levenshteinRatio(a: string, b: string): number {
+  const maxLen = Math.max(a.length, b.length);
+  if (maxLen === 0) return 1;
+  return 1 - levenshteinDistance(a, b) / maxLen;
+}
+
 export function isSimilarName(name1: string, name2: string): boolean {
   if (!name1 || !name2) return false;
   const n1 = name1.toLowerCase().trim();
@@ -560,8 +591,40 @@ export function isSimilarName(name1: string, name2: string): boolean {
   const t1 = normalizeTokens(name1);
   const t2 = normalizeTokens(name2);
   if (t1.length === 0 || t2.length === 0) return false;
-  if (t1.slice().sort().join(" ") === t2.slice().sort().join(" ")) return true;
-  return false;
+
+  const s1 = t1.slice().sort();
+  const s2 = t2.slice().sort();
+  if (s1.length === s2.length && s1.every((tok, idx) => tok === s2[idx])) {
+    return true;
+  }
+
+  if (s1.length !== s2.length) return false;
+
+  let diffs = 0;
+  for (let i = 0; i < s1.length; i++) {
+    const w1 = s1[i];
+    const w2 = s2[i];
+    if (w1 === w2) continue;
+    if (/\d/.test(w1) || /\d/.test(w2) || w1.length <= 3 || w2.length <= 3) {
+      return false;
+    }
+    if (levenshteinRatio(w1, w2) < 0.85) {
+      return false;
+    }
+    diffs += 1;
+    if (diffs > 1) return false;
+  }
+  return diffs <= 1;
+}
+
+function getEffectiveProductName(row: Record<string, any>): string {
+  const rawName = row.name !== undefined && row.name !== null ? String(row.name).trim() : "";
+  if (!rawName) return "";
+  const rawBrand = row.brand !== undefined && row.brand !== null ? String(row.brand).trim() : "";
+  if (rawBrand && !rawName.toLowerCase().includes(rawBrand.toLowerCase())) {
+    return `${rawBrand} ${rawName}`;
+  }
+  return rawName;
 }
 
 /**
@@ -573,10 +636,11 @@ export function validateRow(
   columns: ImportColumnDef[],
   entity?: EntityType,
   existingProductNames?: string[],
-  seenBatchNames?: Set<string>
+  seenBatchNames?: Set<string> | string[]
 ): Record<string, string> {
   const errors: Record<string, string> = {};
   const trackingEnabled = isStockTrackingEnabled(row, entity);
+  const seenList = seenBatchNames ? Array.from(seenBatchNames) : [];
 
   for (const col of columns) {
     const val = row[col.key];
@@ -600,6 +664,16 @@ export function validateRow(
       }
     }
 
+    const isUntrackedProductPrice =
+      entity === "product" &&
+      !trackingEnabled &&
+      (col.key === "buy_price" || col.key === "sell_price" || col.key === "mrp");
+
+    if (isUntrackedProductPrice && isEmpty) {
+      errors[col.key] = `"${col.label}" is required when stock tracking is disabled`;
+      continue;
+    }
+
     if (col.required && isEmpty) {
       errors[col.key] = `"${col.label}" is required`;
       continue;
@@ -610,7 +684,16 @@ export function validateRow(
         const numVal = Number(val);
         if (isNaN(numVal)) {
           errors[col.key] = `"${col.label}" must be a number`;
-        } else if ((col.key === "stocks" || col.key === "buy_price" || col.key === "sell_price") && numVal < 0) {
+        } else if (isUntrackedProductPrice && numVal <= 0) {
+          errors[col.key] = `"${col.label}" must be greater than 0`;
+        } else if (
+          (col.key === "stocks" ||
+            col.key === "buy_price" ||
+            col.key === "sell_price" ||
+            col.key === "mrp" ||
+            col.key === "reorder_point") &&
+          numVal < 0
+        ) {
           errors[col.key] = `"${col.label}" cannot be negative`;
         } else if (col.required && (col.key === "buy_price" || col.key === "sell_price") && numVal <= 0) {
           errors[col.key] = `"${col.label}" must be greater than 0`;
@@ -629,10 +712,16 @@ export function validateRow(
       // Check product name uniqueness against existing products and in-batch duplicates
       if (col.key === "name" && (entity === "inventory" || entity === "product")) {
         const cleanVal = String(val).trim().toLowerCase();
+        const candidateName = getEffectiveProductName(row) || String(val).trim();
+        const cleanCandidate = candidateName.toLowerCase();
         if (cleanVal) {
           if (existingProductNames && existingProductNames.length > 0) {
             const existingMatch = existingProductNames.find(
-              (en) => en && (en.trim().toLowerCase() === cleanVal || isSimilarName(val, en))
+              (en) =>
+                en &&
+                (en.trim().toLowerCase() === cleanVal ||
+                  en.trim().toLowerCase() === cleanCandidate ||
+                  isSimilarName(candidateName, en))
             );
             if (existingMatch) {
               errors[col.key] = `Product "${val}" already exists in this shop${
@@ -640,8 +729,19 @@ export function validateRow(
               }`;
             }
           }
-          if (!errors[col.key] && seenBatchNames && seenBatchNames.has(cleanVal)) {
-            errors[col.key] = `Duplicate product "${val}" in file`;
+          if (!errors[col.key] && seenList.length > 0) {
+            const similarMatch = seenList.find(
+              (seen) =>
+                seen &&
+                (seen.trim().toLowerCase() === cleanVal ||
+                  seen.trim().toLowerCase() === cleanCandidate ||
+                  isSimilarName(candidateName, seen))
+            );
+            if (similarMatch) {
+              errors[col.key] = `Duplicate product "${val}" in file${
+                similarMatch.trim().toLowerCase() !== cleanVal ? ` (similar to "${similarMatch}")` : ""
+              }`;
+            }
           }
         }
       }
@@ -649,10 +749,16 @@ export function validateRow(
   }
 
   // Cross-field validation: Sell Price vs MRP
-  const sellPrice = Number(row["sell_price"]);
-  const mrp = Number(row["mrp"]);
-  if (!isNaN(sellPrice) && !isNaN(mrp) && mrp > 0 && sellPrice > mrp) {
-    errors["sell_price"] = `Selling price (${sellPrice}) cannot exceed MRP (${mrp})`;
+  const sellPriceRaw = row["sell_price"];
+  const mrpRaw = row["mrp"];
+  const sellEmpty = sellPriceRaw === undefined || sellPriceRaw === null || String(sellPriceRaw).trim() === "";
+  const mrpEmpty = mrpRaw === undefined || mrpRaw === null || String(mrpRaw).trim() === "";
+  if (!sellEmpty && !mrpEmpty) {
+    const sellPrice = Number(sellPriceRaw);
+    const mrp = Number(mrpRaw);
+    if (!isNaN(sellPrice) && !isNaN(mrp) && mrp > 0 && sellPrice > mrp) {
+      errors["sell_price"] = `Selling price (${sellPrice}) cannot exceed MRP (${mrp})`;
+    }
   }
 
   return errors;
@@ -669,12 +775,17 @@ export function validateAllRows(
   existingProductNames?: string[]
 ): RowValidationError[] {
   const errs: RowValidationError[] = [];
-  const seenBatchNames = new Set<string>();
+  const seenBatchNames: string[] = [];
 
   rows.forEach((row) => {
     const e = validateRow(row, columns, entity, existingProductNames, seenBatchNames);
-    if (row.name && String(row.name).trim()) {
-      seenBatchNames.add(String(row.name).trim().toLowerCase());
+    if (entity === "inventory" || entity === "product") {
+      const effectiveName = getEffectiveProductName(row);
+      if (effectiveName) {
+        seenBatchNames.push(effectiveName);
+      }
+    } else if (row.name && String(row.name).trim()) {
+      seenBatchNames.push(String(row.name).trim());
     }
     if (Object.keys(e).length > 0) {
       errs.push({ rowIndex: row._rowIndex, errors: e });

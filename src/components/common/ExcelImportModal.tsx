@@ -45,6 +45,7 @@ import {
   CheckCheck,
   Plus,
   RefreshCw,
+  Trash2,
 } from "lucide-react";
 import { QuickCreateProductModal } from "@/features/common/QuickCreate/QuickCreateProductModal";
 import {
@@ -223,6 +224,102 @@ function collectUnmatchedValues(
   return uniqueTexts.filter((t) => !fuzzyMatch(t, records));
 }
 
+/** Resolve category/unit status and names for a single row */
+function resolveRowCategoryUnit(
+  row: ParsedRow,
+  hasCategoryUnit: boolean,
+  categories: BackendRecord[],
+  units: BackendRecord[],
+  categoryMapping: Record<string, string>,
+  unitMapping: Record<string, string>
+) {
+  if (!hasCategoryUnit) {
+    return { catResolved: true, unitResolved: true, categoryName: "", unitName: "", catText: "", unitText: "" };
+  }
+  const catText = String(row._category_text || "").trim();
+  const unitText = String(row._unit_text || "").trim();
+  const resolvedCatId = catText
+    ? (categoryMapping[catText] || fuzzyMatch(catText, categories)?.id || null)
+    : null;
+  const resolvedUnitId = unitText
+    ? (unitMapping[unitText] || fuzzyMatch(unitText, units)?.id || null)
+    : null;
+  const catResolved = !catText || !!resolvedCatId;
+  const unitResolved = !unitText || !!resolvedUnitId;
+  const categoryName = resolvedCatId ? (categories.find((c) => c.id === resolvedCatId)?.name || catText) : catText;
+  const unitName = resolvedUnitId ? (units.find((u) => u.id === resolvedUnitId)?.name || unitText) : unitText;
+  return { catResolved, unitResolved, categoryName, unitName, catText, unitText };
+}
+
+/** Parse partial failure details from bulk import response ({ detail: { msg, errors }, data }) */
+function parseBulkPartialErrors(res: any): {
+  byName: Map<string, string>;
+  errorList: string[];
+  fallbackMessage: string;
+} {
+  const byName = new Map<string, string>();
+  const errorList: string[] = [];
+
+  const addErrorEntry = (rawEntry: string) => {
+    const trimmed = rawEntry.trim();
+    if (!trimmed) return;
+    errorList.push(trimmed);
+    const match = trimmed.match(/^['"]?([^'":]+?)['"]?\s*:\s*(.+)$/);
+    if (match) {
+      const nameKey = match[1].trim().toLowerCase();
+      const reason = match[2].trim();
+      if (nameKey && reason && !byName.has(nameKey)) {
+        byName.set(nameKey, reason);
+      }
+    }
+  };
+
+  const rawErrorsArray = Array.isArray(res?.detail?.errors)
+    ? res.detail.errors
+    : Array.isArray(res?.errors)
+      ? res.errors
+      : null;
+
+  if (rawErrorsArray) {
+    for (const item of rawErrorsArray) {
+      if (typeof item === "string") {
+        addErrorEntry(item);
+      } else if (item && typeof item === "object") {
+        const itemName = String(item.name || item.product_name || item.title || "").trim();
+        const itemReason = String(item.error || item.reason || item.message || item.detail || "").trim();
+        if (itemName && itemReason) {
+          byName.set(itemName.toLowerCase(), itemReason);
+          errorList.push(`${itemName}: ${itemReason}`);
+        } else if (itemReason) {
+          addErrorEntry(itemReason);
+        }
+      }
+    }
+  }
+
+  const detailMsg = String(res?.detail?.msg || res?.msg || res?.message || "").trim();
+  if (detailMsg) {
+    const failedIdx = detailMsg.search(/\bfailed\s*:/i);
+    if (failedIdx !== -1) {
+      let afterFailed = detailMsg.slice(failedIdx).replace(/^failed\s*:\s*/i, "").trim();
+      // Strip matching outer closing parenthesis from "... (99 created, 1 failed: ...)"
+      if (detailMsg.slice(0, failedIdx).includes("(") && afterFailed.endsWith(")")) {
+        afterFailed = afterFailed.slice(0, -1).trim();
+      }
+      const parts = afterFailed.split(/;\s*|\s*,\s*(?=['"])/).map((p) => p.trim()).filter(Boolean);
+      for (const part of parts) {
+        addErrorEntry(part);
+      }
+    }
+  }
+
+  return {
+    byName,
+    errorList,
+    fallbackMessage: errorList[0] || detailMsg || "Failed to import item on server.",
+  };
+}
+
 // ─── Step Indicator ───────────────────────────────────────────────────────────
 
 const VISIBLE_STEPS = [
@@ -272,29 +369,98 @@ const DataTable: FC<{
   columns: ImportColumnDef[];
   hasCategoryUnit: boolean;
   rowErrors: RowValidationError[];
+  errorRowIndices: Set<number>;
   categories: BackendRecord[];
   units: BackendRecord[];
   categoryMapping: Record<string, string>;
   unitMapping: Record<string, string>;
   entityType?: EntityType;
+  filterMode: "all" | "errors";
+  onFilterModeChange: (mode: "all" | "errors") => void;
   onRowChange?: (rowIndex: number, key: string, value: any) => void;
-}> = ({ rows, columns, hasCategoryUnit, rowErrors, categories, units, categoryMapping, unitMapping, entityType, onRowChange }) => {
+  onDeleteRow?: (rowIndex: number) => void;
+}> = ({
+  rows,
+  columns,
+  hasCategoryUnit,
+  rowErrors,
+  errorRowIndices,
+  categories,
+  units,
+  categoryMapping,
+  unitMapping,
+  entityType,
+  filterMode,
+  onFilterModeChange,
+  onRowChange,
+  onDeleteRow,
+}) => {
   const displayCols = columns;
+  const rowErrorMap = useMemo(
+    () => new Map(rowErrors.map((e) => [e.rowIndex, e])),
+    [rowErrors]
+  );
+
+  const errorCount = errorRowIndices.size;
+  const validCount = rows.length - errorCount;
+
+  const filteredRows = useMemo(
+    () =>
+      filterMode === "errors"
+        ? rows.filter((r) => errorRowIndices.has(r._rowIndex))
+        : rows,
+    [rows, filterMode, errorRowIndices]
+  );
+
+  const getInputWidthClass = (key: string) => {
+    if (key === "name" || key === "description" || key === "full_address") return "w-44";
+    if (key === "email" || key === "storage_location" || key === "contact_person_name") return "w-36";
+    if (key === "buy_price" || key === "sell_price" || key === "mrp" || key === "stocks" || key === "reorder_point") return "w-24";
+    return "w-28";
+  };
 
   return (
     <div className="flex-1 min-w-0 overflow-hidden flex flex-col">
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-100 bg-slate-50 shrink-0">
-        <div className="flex items-center gap-2">
-          <Table2 size={14} className="text-slate-500" />
-          <span className="text-[12px] font-bold text-slate-700">Uploaded Data</span>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-100 bg-slate-50 shrink-0">
         <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            <Table2 size={14} className="text-slate-500" />
+            <span className="text-[12px] font-bold text-slate-700">Uploaded Data</span>
+          </div>
+          <div className="flex items-center gap-1 bg-slate-200/70 p-0.5 rounded-lg">
+            <button
+              type="button"
+              onClick={() => onFilterModeChange("all")}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                filterMode === "all"
+                  ? "bg-white text-slate-800 shadow-xs"
+                  : "text-slate-500 hover:text-slate-700"
+              }`}
+            >
+              All ({rows.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => onFilterModeChange("errors")}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                filterMode === "errors"
+                  ? "bg-white text-red-600 shadow-xs"
+                  : errorCount > 0
+                    ? "text-red-500 hover:text-red-700"
+                    : "text-slate-400 hover:text-slate-600"
+              }`}
+            >
+              Errors Only ({errorCount})
+            </button>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
           <span className="text-[11px] text-emerald-600 font-bold bg-emerald-50 px-2 py-0.5 rounded-full">
-            {rows.length - rowErrors.length} valid
+            {validCount} valid
           </span>
-          {rowErrors.length > 0 && (
+          {errorCount > 0 && (
             <span className="text-[11px] text-red-500 font-bold bg-red-50 px-2 py-0.5 rounded-full">
-              {rowErrors.length} errors
+              {errorCount} errors
             </span>
           )}
         </div>
@@ -305,6 +471,7 @@ const DataTable: FC<{
           <thead className="sticky top-0 z-10">
             <tr className="bg-slate-800 text-white">
               <th className="px-3 py-2.5 text-left font-semibold text-slate-300 whitespace-nowrap w-12">#</th>
+              <th className="px-2 py-2.5 text-center font-semibold text-slate-300 whitespace-nowrap w-10" title="Remove row"></th>
               {/* Status column */}
               <th className="px-3 py-2.5 text-left font-semibold whitespace-nowrap w-16">Status</th>
               {displayCols.map((col) => (
@@ -312,6 +479,8 @@ const DataTable: FC<{
                   {col.label}
                   {col.key === "stocks" && entityType === "inventory" ? (
                     <span className="text-amber-400 ml-0.5 text-[11px]" title="Mandatory when stock tracking is True">*</span>
+                  ) : entityType === "product" && (col.key === "buy_price" || col.key === "sell_price" || col.key === "mrp") ? (
+                    <span className="text-amber-400 ml-0.5 text-[11px]" title="Mandatory when Have Tracking is False">*</span>
                   ) : (
                     col.required && <span className="text-red-400 ml-0.5">*</span>
                   )}
@@ -330,144 +499,226 @@ const DataTable: FC<{
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => {
-              const rowErr = rowErrors.find((e) => e.rowIndex === row._rowIndex);
-              const isValid = !rowErr;
-
-              // Category resolution for this row
-              const catText = String(row._category_text || "").trim();
-              const unitText = String(row._unit_text || "").trim();
-              const resolvedCatId = catText
-                ? (categoryMapping[catText] || fuzzyMatch(catText, categories)?.id || null)
-                : null;
-              const resolvedUnitId = unitText
-                ? (unitMapping[unitText] || fuzzyMatch(unitText, units)?.id || null)
-                : null;
-              const catResolved = !catText || !!resolvedCatId;
-              const unitResolved = !unitText || !!resolvedUnitId;
-              const categoryName = resolvedCatId ? (categories.find(c => c.id === resolvedCatId)?.name || catText) : catText;
-              const unitName = resolvedUnitId ? (units.find(u => u.id === resolvedUnitId)?.name || unitText) : unitText;
-
-              return (
-                <tr
-                  key={row._rowIndex}
-                  className={`border-t border-slate-100 transition-colors ${isValid && catResolved && unitResolved
-                    ? "hover:bg-emerald-50/30"
-                    : "bg-red-50/40 hover:bg-red-50/60"
-                    }`}
+            {filteredRows.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={displayCols.length + 3 + (hasCategoryUnit ? 2 : 0)}
+                  className="px-4 py-12 text-center"
                 >
-                  <td className="px-3 py-2 font-mono text-slate-400 text-[10px]">{row._rowIndex}</td>
-                  <td className="px-3 py-2">
-                    {isValid && catResolved && unitResolved ? (
-                      <span className="inline-flex items-center gap-1 text-emerald-600 font-bold text-[10px]">
-                        <CheckCircle2 size={11} /> OK
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-red-500 font-bold text-[10px]">
-                        <AlertTriangle size={11} /> Error
-                      </span>
+                  <div className="flex flex-col items-center gap-2">
+                    <CheckCircle2 size={24} className="text-emerald-500" />
+                    <p className="text-[12px] font-bold text-slate-700">
+                      {filterMode === "errors" ? "No rows with errors remaining!" : "No rows to display."}
+                    </p>
+                    {filterMode === "errors" && rows.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onFilterModeChange("all")}
+                        className="mt-1 px-3 py-1 rounded-md bg-slate-900 text-white text-[11px] font-semibold hover:bg-slate-800 transition-colors"
+                      >
+                        Show all {rows.length} rows
+                      </button>
                     )}
-                  </td>
-                  {displayCols.map((col) => {
-                    const cellErr = rowErr?.errors[col.key];
-                    const val = row[col.key];
+                  </div>
+                </td>
+              </tr>
+            ) : (
+              filteredRows.map((row) => {
+                const rowErr = rowErrorMap.get(row._rowIndex);
+                const isValid = !rowErr;
+                const { catResolved, unitResolved, categoryName, unitName, catText, unitText } =
+                  resolveRowCategoryUnit(row, hasCategoryUnit, categories, units, categoryMapping, unitMapping);
 
-                    if (col.key === "stocks") {
-                      const isTracking = isStockTrackingEnabled(row, entityType);
+                return (
+                  <tr
+                    key={row._rowIndex}
+                    className={`border-t border-slate-100 transition-colors align-top ${
+                      isValid && catResolved && unitResolved
+                        ? "hover:bg-emerald-50/30"
+                        : "bg-red-50/40 hover:bg-red-50/60"
+                    }`}
+                  >
+                    <td className="px-3 py-2.5 font-mono text-slate-400 text-[10px]">{row._rowIndex}</td>
+                    <td className="px-2 py-2 text-center">
+                      {onDeleteRow && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteRow(row._rowIndex)}
+                          className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-100/70 transition-colors"
+                          title={`Remove row ${row._rowIndex}`}
+                          aria-label={`Remove row ${row._rowIndex}`}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      {isValid && catResolved && unitResolved ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-600 font-bold text-[10px]">
+                          <CheckCircle2 size={11} /> OK
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-red-500 font-bold text-[10px]">
+                          <AlertTriangle size={11} /> Error
+                        </span>
+                      )}
+                    </td>
+                    {displayCols.map((col) => {
+                      const cellErr = rowErr?.errors[col.key];
+                      const val = row[col.key];
+
+                      if (col.key === "stocks" && (entityType === "inventory" || columns.some((c) => c.key === "stocks"))) {
+                        const isTracking = isStockTrackingEnabled(row, entityType);
+                        return (
+                          <td key={col.key} className="px-3 py-2 whitespace-nowrap">
+                            {isTracking ? (
+                              <div className="flex flex-col">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  className={`w-20 text-[11px] border ${cellErr ? "border-red-400 bg-red-50/40" : "border-slate-200 bg-white"} rounded px-2 py-1 focus:border-blue-400 focus:outline-none`}
+                                  value={val === undefined || val === null ? "" : val}
+                                  onChange={(e) => onRowChange && onRowChange(row._rowIndex, col.key, e.target.value)}
+                                  placeholder="0"
+                                  title={cellErr || undefined}
+                                />
+                                {cellErr && (
+                                  <span className="text-[9px] text-red-600 font-medium mt-0.5 max-w-[140px] truncate" title={cellErr}>
+                                    {cellErr.replace(`"${col.label}" `, "")}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span
+                                className="text-[10px] font-medium text-slate-400 bg-slate-100 px-2 py-1 rounded border border-slate-200 inline-block select-none"
+                                title="Stock tracking is disabled for this product; stock count is not needed and will be ignored."
+                              >
+                                Ignored (Untracked)
+                              </span>
+                            )}
+                          </td>
+                        );
+                      }
+
+                      if (col.type === "boolean") {
+                        const rawStr = val === undefined || val === null ? "" : String(val).trim().toLowerCase();
+                        const selectVal =
+                          ["true", "1", "yes"].includes(rawStr)
+                            ? "true"
+                            : ["false", "0", "no"].includes(rawStr)
+                              ? "false"
+                              : rawStr === ""
+                                ? ""
+                                : "__invalid__";
+                        return (
+                          <td key={col.key} className="px-3 py-2 whitespace-nowrap">
+                            <div className="flex flex-col">
+                              <select
+                                className={`w-28 text-[11px] border ${cellErr ? "border-red-400 bg-red-50/40" : "border-slate-200 bg-white"} rounded px-1.5 py-1 focus:border-blue-400 focus:outline-none font-medium`}
+                                value={selectVal}
+                                onChange={(e) => onRowChange && onRowChange(row._rowIndex, col.key, e.target.value)}
+                                title={cellErr || undefined}
+                              >
+                                <option value="">
+                                  {col.key === "have_tracking" && entityType === "inventory" ? "Default (true)" : "—"}
+                                </option>
+                                {selectVal === "__invalid__" && (
+                                  <option value="__invalid__" disabled>
+                                    {String(val)} (invalid)
+                                  </option>
+                                )}
+                                <option value="true">true</option>
+                                <option value="false">false</option>
+                              </select>
+                              {cellErr && (
+                                <span className="text-[9px] text-red-600 font-medium mt-0.5 max-w-[140px] truncate" title={cellErr}>
+                                  {cellErr.replace(`"${col.label}" `, "")}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                        );
+                      }
+
+                      if (col.type === "number") {
+                        return (
+                          <td key={col.key} className="px-3 py-2 whitespace-nowrap">
+                            <div className="flex flex-col">
+                              <input
+                                type="number"
+                                step="any"
+                                min="0"
+                                className={`${getInputWidthClass(col.key)} text-[11px] border ${cellErr ? "border-red-400 bg-red-50/40" : "border-slate-200 bg-white"} rounded px-2 py-1 focus:border-blue-400 focus:outline-none font-medium`}
+                                value={val === undefined || val === null ? "" : val}
+                                onChange={(e) => onRowChange && onRowChange(row._rowIndex, col.key, e.target.value)}
+                                placeholder={col.example || "0"}
+                                title={cellErr || undefined}
+                              />
+                              {cellErr && (
+                                <span className="text-[9px] text-red-600 font-medium mt-0.5 max-w-[150px] truncate" title={cellErr}>
+                                  {cellErr.replace(`"${col.label}" `, "")}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                        );
+                      }
+
                       return (
                         <td key={col.key} className="px-3 py-2 whitespace-nowrap">
-                          {isTracking ? (
+                          <div className="flex flex-col">
                             <input
-                              type="number"
-                              min="0"
-                              className={`w-20 text-[11px] border ${cellErr ? 'border-red-400 bg-red-50/20' : 'border-slate-200'} rounded px-2 py-1 focus:border-blue-400 focus:outline-none`}
-                              value={val === undefined || val === null ? "" : val}
+                              type="text"
+                              className={`${getInputWidthClass(col.key)} text-[11px] border ${cellErr ? "border-red-400 bg-red-50/40" : "border-slate-200 bg-white"} rounded px-2 py-1 focus:border-blue-400 focus:outline-none font-medium text-slate-700`}
+                              value={val === undefined || val === null ? "" : String(val)}
                               onChange={(e) => onRowChange && onRowChange(row._rowIndex, col.key, e.target.value)}
-                              placeholder="0"
-                            />
-                          ) : (
-                            <span
-                              className="text-[10px] font-medium text-slate-400 bg-slate-100 px-2 py-1 rounded border border-slate-200 inline-block select-none"
-                              title="Stock tracking is disabled for this product; stock count is not needed and will be ignored."
-                            >
-                              Ignored (Untracked)
-                            </span>
-                          )}
-                        </td>
-                      );
-                    }
-
-                    if (col.key === "buy_price" || col.key === "sell_price") {
-                      return (
-                        <td key={col.key} className="px-3 py-2 whitespace-nowrap">
-                          <div className="flex items-center gap-1">
-                            <input
-                              type="number"
-                              step="any"
-                              min="0"
-                              className={`w-24 text-[11px] border ${cellErr ? 'border-red-400 bg-red-50/40' : 'border-slate-200'} rounded px-2 py-1 focus:border-blue-400 focus:outline-none font-medium`}
-                              value={val === undefined || val === null ? "" : val}
-                              onChange={(e) => onRowChange && onRowChange(row._rowIndex, col.key, e.target.value)}
-                              placeholder="0.00"
-                              title={cellErr || undefined}
+                              placeholder="—"
+                              title={cellErr || String(val || "")}
                             />
                             {cellErr && (
-                              <span className="text-[10px] text-red-500 font-semibold" title={cellErr}>*</span>
+                              <span className="text-[9px] text-red-600 font-medium mt-0.5 max-w-[176px] truncate" title={cellErr}>
+                                {cellErr.replace(`"${col.label}" `, "")}
+                              </span>
                             )}
                           </div>
                         </td>
                       );
-                    }
-
-                    return (
-                      <td key={col.key} className="px-3 py-2 whitespace-nowrap max-w-[160px]" title={cellErr || String(val || "")}>
-                        {cellErr ? (
-                          <span className="text-red-500 font-semibold flex items-center gap-1 truncate">
-                            <AlertTriangle size={10} />
-                            <span className="truncate">{cellErr.replace(`"${col.label}" `, "")}</span>
-                          </span>
-                        ) : val !== "" ? (
-                          <span className="text-slate-700 font-medium truncate block">{String(val)}</span>
-                        ) : (
-                          <span className="text-slate-300">—</span>
-                        )}
-                      </td>
-                    );
-                  })}
-                  {hasCategoryUnit && (
-                    <>
-                      <td className="px-3 py-2 whitespace-nowrap">
-                        {catResolved ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded-full">
-                            <CheckCircle2 size={10} />{categoryName || "—"}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded-full">
-                            <AlertTriangle size={10} />{catText || "—"}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2 whitespace-nowrap">
-                        {unitResolved ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded-full">
-                            <CheckCircle2 size={10} />{unitName || "—"}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded-full">
-                            <AlertTriangle size={10} />{unitText || "—"}
-                          </span>
-                        )}
-                      </td>
-                    </>
-                  )}
-                </tr>
-              );
-            })}
+                    })}
+                    {hasCategoryUnit && (
+                      <>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          {catResolved ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded-full">
+                              <CheckCircle2 size={10} />{categoryName || "—"}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded-full">
+                              <AlertTriangle size={10} />{catText || "—"}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          {unitResolved ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded-full">
+                              <CheckCircle2 size={10} />{unitName || "—"}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded-full">
+                              <AlertTriangle size={10} />{unitText || "—"}
+                            </span>
+                          )}
+                        </td>
+                      </>
+                    )}
+                  </tr>
+                );
+              })
+            )}
           </tbody>
         </table>
-        {rows.length > 50 && (
+        {filteredRows.length > 50 && (
           <div className="px-4 py-2 bg-slate-50 border-t border-slate-100 text-[11px] text-slate-400 font-semibold text-center">
-            Showing all {rows.length} rows
+            Showing {filteredRows.length} of {rows.length} rows
           </div>
         )}
       </div>
@@ -698,6 +949,8 @@ const ExcelImportModal: FC<ExcelImportModalProps> = ({
   const [unitMapping, setUnitMapping] = useState<Record<string, string>>({});
 
   // Submit result
+  const [tableFilterMode, setTableFilterMode] = useState<"all" | "errors">("all");
+  const [submittingTotal, setSubmittingTotal] = useState(0);
   const [submitProgress, setSubmitProgress] = useState(0);
   const isBackgroundRef = useRef(false);
   const [submitResult, setSubmitResult] = useState<{
@@ -723,6 +976,15 @@ const ExcelImportModal: FC<ExcelImportModalProps> = ({
     });
   }, [columns, entityType, existingProductNames]);
 
+  const handleDeleteRow = useCallback((rowIndex: number) => {
+    setRows((prev) => {
+      const newRows = prev.filter((r) => r._rowIndex !== rowIndex);
+      const errs = validateAllRows(newRows, columns, entityType, existingProductNames);
+      setRowErrors(errs);
+      return newRows;
+    });
+  }, [columns, entityType, existingProductNames]);
+
   // ── Reset on open/close ───────────────────────────────────────────────────
   useEffect(() => {
     if (open) {
@@ -731,6 +993,7 @@ const ExcelImportModal: FC<ExcelImportModalProps> = ({
       setFile(null);
       setRows([]);
       setRowErrors([]);
+      setTableFilterMode("all");
       setParseError(null);
       setSubmitResult(null);
       setCategoryMapping({});
@@ -804,8 +1067,42 @@ const ExcelImportModal: FC<ExcelImportModalProps> = ({
 
   const allMappingsDone = unmatchedCategories.length === 0 && unmatchedUnits.length === 0;
 
+  // ── Unified row error + category/unit resolution tracking ─────────────────
+  const { mappingErrorRowIndices, errorRowIndices } = useMemo(() => {
+    const validationIndices = new Set(rowErrors.map((e) => e.rowIndex));
+    const mappingIndices = new Set<number>();
+    if (hasCategoryUnit) {
+      for (const row of rows) {
+        const { catResolved, unitResolved } = resolveRowCategoryUnit(
+          row,
+          true,
+          categories,
+          units,
+          categoryMapping,
+          unitMapping
+        );
+        if (!catResolved || !unitResolved) {
+          mappingIndices.add(row._rowIndex);
+        }
+      }
+    }
+    const combined = new Set<number>([...validationIndices, ...mappingIndices]);
+    return { mappingErrorRowIndices: mappingIndices, errorRowIndices: combined };
+  }, [rowErrors, rows, hasCategoryUnit, categories, units, categoryMapping, unitMapping]);
+
   // ── Valid row count ───────────────────────────────────────────────────────
-  const validRowCount = rows.length - rowErrors.length;
+  const errorCount = errorRowIndices.size;
+  const validRowCount = rows.length - errorCount;
+
+  const handleRemoveErrorRows = useCallback(() => {
+    const newRows = rows.filter((r) => !errorRowIndices.has(r._rowIndex));
+    const errs = validateAllRows(newRows, columns, entityType, existingProductNames);
+    setRows(newRows);
+    setRowErrors(errs);
+    if (errs.length === 0) {
+      setTableFilterMode("all");
+    }
+  }, [rows, errorRowIndices, columns, entityType, existingProductNames]);
 
   // ── File handling ─────────────────────────────────────────────────────────
   const handleFileSelect = useCallback(
@@ -825,6 +1122,7 @@ const ExcelImportModal: FC<ExcelImportModalProps> = ({
         }
         const normalized = normalizeRows(rawRows, columns, hasCategoryUnit);
         setRows(normalized);
+        setTableFilterMode("all");
         const errs = validateAllRows(normalized, columns, entityType, existingProductNames);
         setRowErrors(errs);
         setStep("mapping");
@@ -847,8 +1145,33 @@ const ExcelImportModal: FC<ExcelImportModalProps> = ({
 
   // ── Submit ────────────────────────────────────────────────────────────────
   const handleSubmit = async () => {
-    setStep("submitting");
-    setSubmitProgress(0);
+    // Recompute validation errors and category/unit resolution strictly before submitting
+    const currentErrors = validateAllRows(rows, columns, entityType, existingProductNames);
+    setRowErrors(currentErrors);
+
+    let hasUnresolvedMapping = false;
+    if (hasCategoryUnit) {
+      for (const row of rows) {
+        const { catResolved, unitResolved } = resolveRowCategoryUnit(
+          row,
+          true,
+          categories,
+          units,
+          categoryMapping,
+          unitMapping
+        );
+        if (!catResolved || !unitResolved) {
+          hasUnresolvedMapping = true;
+          break;
+        }
+      }
+    }
+
+    if (currentErrors.length > 0 || hasUnresolvedMapping) {
+      setStep("mapping");
+      setTableFilterMode("errors");
+      return;
+    }
 
     const currentShopId = getShopId() || (typeof window !== "undefined" ? localStorage.getItem("shop_id") || "" : "");
     if (!currentShopId) {
@@ -860,30 +1183,25 @@ const ExcelImportModal: FC<ExcelImportModalProps> = ({
       return;
     }
 
-    // Pre-validation guard: block submission if there are duplicate product errors
-    if (entityType === "inventory" || entityType === "product") {
-      const currentErrors = validateAllRows(rows, columns, entityType, existingProductNames);
-      const nameErrors = currentErrors.filter((e) => e.errors.name);
-      if (nameErrors.length > 0) {
-        setSubmitResult({
-          success: false,
-          message: `Cannot import: ${nameErrors.length} product(s) already exist in this shop or have duplicate names in the file.`,
-          failedCount: nameErrors.length,
-          failedItems: nameErrors.map((e) => {
-            const rowItem = rows.find((r) => r._rowIndex === e.rowIndex);
-            return {
-              rowNumber: e.rowIndex,
-              name: String(rowItem?.name || `Row ${e.rowIndex}`),
-              error: e.errors.name,
-            };
-          }),
-        });
-        setStep("result");
-        return;
-      }
+    const validRows: ParsedRow[] = [...rows];
+    const failedItems: FailedImportItem[] = [];
+
+    if (validRows.length === 0) {
+      setSubmitResult({
+        success: false,
+        message: "No valid rows to import.",
+        count: 0,
+        failedCount: 0,
+        failedItems: [],
+      });
+      setStep("result");
+      return;
     }
 
-    const payloads = rows.map((row) => {
+    setStep("submitting");
+    setSubmitProgress(0);
+
+    const payloads = validRows.map((row) => {
       const payload = transformRowToPayload(row, columns, currentShopId, entityType);
 
       if (hasCategoryUnit) {
@@ -915,13 +1233,34 @@ const ExcelImportModal: FC<ExcelImportModalProps> = ({
 
     setStep("submitting");
     setSubmitProgress(0);
+    setSubmittingTotal(payloads.length);
     isBackgroundRef.current = false;
 
     const CHUNK_SIZE = 100;
     const totalItems = payloads.length;
     const totalChunks = Math.ceil(totalItems / CHUNK_SIZE);
     let successfulCount = 0;
-    const failedItems: FailedImportItem[] = [];
+
+    const recordBatchFailure = (chunkRows: ParsedRow[], errDetail: string) => {
+      chunkRows.forEach((r) => {
+        const rName = (r.name as string) || (r.title as string) || `Row ${r._rowIndex}`;
+        let rowMsg = errDetail;
+        if (errDetail.includes(";")) {
+          const parts = errDetail.split(";").map((p: string) => p.trim()).filter(Boolean);
+          const matchingPart = parts.find((p: string) => rName && p.toLowerCase().includes(rName.toLowerCase()));
+          if (matchingPart) {
+            rowMsg = matchingPart.replace(new RegExp(`^['"]?${rName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}['"]?:?\\s*`, "i"), "").trim() || matchingPart;
+          } else {
+            rowMsg = parts[0] || errDetail;
+          }
+        }
+        failedItems.push({
+          rowNumber: r._rowIndex,
+          name: rName,
+          error: rowMsg,
+        });
+      });
+    };
 
     const toastId = showProgress(
       `Importing ${meta.label}...`,
@@ -934,7 +1273,7 @@ const ExcelImportModal: FC<ExcelImportModalProps> = ({
         const start = chunkIdx * CHUNK_SIZE;
         const end = Math.min(start + CHUNK_SIZE, totalItems);
         const chunk = payloads.slice(start, end);
-        const chunkRows = rows.slice(start, end);
+        const chunkRows = validRows.slice(start, end);
 
         const currentProg = Math.round((start / totalItems) * 100);
         setSubmitProgress(currentProg);
@@ -948,48 +1287,113 @@ const ExcelImportModal: FC<ExcelImportModalProps> = ({
         try {
           const res = await postData(meta.bulkEndpoint, chunk);
           if (res === null) {
-            const errDetail = getLastError() || "The server rejected this batch.";
-            chunkRows.forEach((r) => {
-              const rName = (r.name as string) || (r.title as string) || `Row ${r._rowIndex}`;
-              let rowMsg = errDetail;
-              if (errDetail.includes(";")) {
-                const parts = errDetail.split(";").map((p: string) => p.trim()).filter(Boolean);
-                const matchingPart = parts.find((p: string) => rName && p.toLowerCase().includes(rName.toLowerCase()));
-                if (matchingPart) {
-                  rowMsg = matchingPart.replace(new RegExp(`^['"]?${rName}['"]?:?\\s*`, "i"), "").trim() || matchingPart;
+            recordBatchFailure(chunkRows, getLastError() || "The server rejected this batch.");
+          } else {
+            const createdItems = Array.isArray(res?.data) ? res.data : null;
+            if (createdItems !== null) {
+              if (createdItems.length >= chunk.length) {
+                successfulCount += chunk.length;
+              } else {
+                // Partial failure inside chunk: count only created items and match uncreated rows
+                successfulCount += createdItems.length;
+                const createdNameCounts = new Map<string, number>();
+                for (const item of createdItems) {
+                  const itemName = String(item?.name || item?.product_name || item?.title || "")
+                    .trim()
+                    .toLowerCase();
+                  if (itemName) {
+                    createdNameCounts.set(itemName, (createdNameCounts.get(itemName) || 0) + 1);
+                  }
+                }
+
+                const uncreatedIndices: number[] = [];
+                chunkRows.forEach((r, idx) => {
+                  const pName = String(chunk[idx]?.name || "").trim().toLowerCase();
+                  const rName = String(r.name || r.title || "").trim().toLowerCase();
+                  if (pName && (createdNameCounts.get(pName) || 0) > 0) {
+                    createdNameCounts.set(pName, createdNameCounts.get(pName)! - 1);
+                  } else if (rName && (createdNameCounts.get(rName) || 0) > 0) {
+                    createdNameCounts.set(rName, createdNameCounts.get(rName)! - 1);
+                  } else {
+                    uncreatedIndices.push(idx);
+                  }
+                });
+
+                const { byName, errorList, fallbackMessage } = parseBulkPartialErrors(res);
+                const findErrorForRow = (pName: string, rName: string): string => {
+                  const pKey = pName.trim().toLowerCase();
+                  const rKey = rName.trim().toLowerCase();
+                  if (pKey && byName.has(pKey)) return byName.get(pKey)!;
+                  if (rKey && byName.has(rKey)) return byName.get(rKey)!;
+                  for (const [k, reason] of byName.entries()) {
+                    if ((pKey && (k.includes(pKey) || pKey.includes(k))) || (rKey && (k.includes(rKey) || rKey.includes(k)))) {
+                      return reason;
+                    }
+                  }
+                  return errorList[0] || fallbackMessage;
+                };
+
+                if (uncreatedIndices.length > 0) {
+                  for (const idx of uncreatedIndices) {
+                    const row = chunkRows[idx];
+                    const pName = String(chunk[idx]?.name || "").trim();
+                    const rName = String(row.name || row.title || `Row ${row._rowIndex}`).trim();
+                    failedItems.push({
+                      rowNumber: row._rowIndex,
+                      name: rName,
+                      error: findErrorForRow(pName, rName),
+                    });
+                  }
                 } else {
-                  rowMsg = parts[0] || errDetail;
+                  const missingCount = chunk.length - createdItems.length;
+                  for (let k = 0; k < missingCount; k++) {
+                    const row = chunkRows[k];
+                    failedItems.push({
+                      rowNumber: row?._rowIndex ?? 0,
+                      name: String(row?.name || row?.title || `Batch ${chunkIdx + 1} item ${k + 1}`),
+                      error: errorList[k] || fallbackMessage,
+                    });
+                  }
                 }
               }
-              failedItems.push({
-                rowNumber: r._rowIndex,
-                name: rName,
-                error: rowMsg,
-              });
-            });
-          } else {
-            successfulCount += chunk.length;
-          }
-        } catch (chunkErr: any) {
-          const errDetail = chunkErr?.message || "Failed to process batch";
-          chunkRows.forEach((r) => {
-            const rName = (r.name as string) || (r.title as string) || `Row ${r._rowIndex}`;
-            let rowMsg = errDetail;
-            if (errDetail.includes(";")) {
-              const parts = errDetail.split(";").map((p: string) => p.trim()).filter(Boolean);
-              const matchingPart = parts.find((p: string) => rName && p.toLowerCase().includes(rName.toLowerCase()));
-              if (matchingPart) {
-                rowMsg = matchingPart.replace(new RegExp(`^['"]?${rName}['"]?:?\\s*`, "i"), "").trim() || matchingPart;
+            } else {
+              // No data array returned; check if detail.msg explicitly indicates partial failure
+              const detailMsg = String(res?.detail?.msg || res?.msg || "");
+              const failedCountMatch = detailMsg.match(/\b(\d+)\s+failed\b/i);
+              const msgFailedCount = failedCountMatch ? Number(failedCountMatch[1]) : 0;
+              if (msgFailedCount > 0) {
+                const { byName, errorList, fallbackMessage } = parseBulkPartialErrors(res);
+                const succeededInChunk = Math.max(0, chunk.length - msgFailedCount);
+                successfulCount += succeededInChunk;
+                if (byName.size > 0) {
+                  for (const [nameKey, reason] of byName.entries()) {
+                    const matchedRow = chunkRows.find((r, idx) => {
+                      const pName = String(chunk[idx]?.name || "").trim().toLowerCase();
+                      const rName = String(r.name || r.title || "").trim().toLowerCase();
+                      return pName === nameKey || rName === nameKey;
+                    });
+                    failedItems.push({
+                      rowNumber: matchedRow?._rowIndex ?? 0,
+                      name: String(matchedRow?.name || matchedRow?.title || nameKey),
+                      error: reason,
+                    });
+                  }
+                } else {
+                  for (let k = 0; k < msgFailedCount; k++) {
+                    failedItems.push({
+                      rowNumber: 0,
+                      name: `Batch ${chunkIdx + 1}`,
+                      error: errorList[k] || fallbackMessage,
+                    });
+                  }
+                }
               } else {
-                rowMsg = parts[0] || errDetail;
+                successfulCount += chunk.length;
               }
             }
-            failedItems.push({
-              rowNumber: r._rowIndex,
-              name: rName,
-              error: rowMsg,
-            });
-          });
+          }
+        } catch (chunkErr: any) {
+          recordBatchFailure(chunkRows, chunkErr?.message || "Failed to process batch");
         }
       }
 
@@ -1302,12 +1706,16 @@ const ExcelImportModal: FC<ExcelImportModalProps> = ({
                   columns={columns}
                   hasCategoryUnit={hasCategoryUnit}
                   rowErrors={rowErrors}
+                  errorRowIndices={errorRowIndices}
                   categories={categories}
                   units={units}
                   categoryMapping={categoryMapping}
                   unitMapping={unitMapping}
                   entityType={entityType}
+                  filterMode={tableFilterMode}
+                  onFilterModeChange={setTableFilterMode}
                   onRowChange={handleRowChange}
+                  onDeleteRow={handleDeleteRow}
                 />
               </div>
 
@@ -1318,7 +1726,7 @@ const ExcelImportModal: FC<ExcelImportModalProps> = ({
                   <div className="flex items-center justify-between mb-2">
                     <span className="text-[11px] font-bold text-slate-500 truncate">{file?.name}</span>
                     <button
-                      onClick={() => { setFile(null); setRows([]); setRowErrors([]); setStep("upload"); }}
+                      onClick={() => { setFile(null); setRows([]); setRowErrors([]); setTableFilterMode("all"); setStep("upload"); }}
                       className="text-[10px] font-bold text-slate-400 hover:text-red-500 transition-colors shrink-0 ml-2"
                     >
                       Change
@@ -1334,76 +1742,125 @@ const ExcelImportModal: FC<ExcelImportModalProps> = ({
                       <p className="text-[10px] text-emerald-500 font-semibold">VALID</p>
                       <p className="text-[17px] font-black text-emerald-600">{validRowCount}</p>
                     </div>
-                    {rowErrors.length > 0 && (
+                    {errorCount > 0 && (
                       <>
                         <div className="w-px h-7 bg-slate-200" />
                         <div className="text-center">
                           <p className="text-[10px] text-red-400 font-semibold">ERRORS</p>
-                          <p className="text-[17px] font-black text-red-500">{rowErrors.length}</p>
+                          <p className="text-[17px] font-black text-red-500">{errorCount}</p>
                         </div>
                       </>
                     )}
                   </div>
                 </div>
 
-                {/* Mapping or success panel */}
-                <div className="flex-1 overflow-y-auto p-4">
-                  {hasCategoryUnit ? (
-                    <>
-                      {/* Header for mapping section */}
-                      <div className="flex items-center gap-2 mb-4">
-                        <div className="w-6 h-6 rounded-md bg-slate-900 flex items-center justify-center text-white text-[11px] font-semibold">
-                          {unmatchedCategories.length + unmatchedUnits.length > 0
-                            ? (unmatchedCategories.length + unmatchedUnits.length)
-                            : "✓"}
+                {/* Mapping + Validation errors summary panel */}
+                <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                  {hasCategoryUnit && (
+                    <div>
+                      {allMappingsDone && rowErrors.length > 0 ? (
+                        <div className="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                          <CheckCheck size={15} className="text-emerald-600 shrink-0" />
+                          <span className="text-[11px] font-bold text-emerald-700">
+                            Categories &amp; units matched
+                          </span>
                         </div>
-                        <span className="text-[12px] font-bold text-slate-700">
-                          {allMappingsDone ? "Mappings resolved" : "Resolve mappings"}
-                        </span>
+                      ) : (
+                        <>
+                          {/* Header for mapping section */}
+                          <div className="flex items-center gap-2 mb-3">
+                            <div className="w-6 h-6 rounded-md bg-slate-900 flex items-center justify-center text-white text-[11px] font-semibold">
+                              {unmatchedCategories.length + unmatchedUnits.length > 0
+                                ? (unmatchedCategories.length + unmatchedUnits.length)
+                                : "✓"}
+                            </div>
+                            <span className="text-[12px] font-bold text-slate-700">
+                              {allMappingsDone ? "Mappings resolved" : "Resolve mappings"}
+                            </span>
+                          </div>
+                          <MappingPanel
+                            unmatchedCategories={unmatchedCategories}
+                            unmatchedUnits={unmatchedUnits}
+                            categories={categories}
+                            units={units}
+                            categoryMapping={categoryMapping}
+                            unitMapping={unitMapping}
+                            onCategoryMap={(text, id) => setCategoryMapping((prev) => ({ ...prev, [text]: id }))}
+                            onUnitMap={(text, id) => setUnitMapping((prev) => ({ ...prev, [text]: id }))}
+                            loadingDropdowns={loadingDropdowns}
+                          />
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Always show validation errors summary whenever rowErrors.length > 0 */}
+                  {rowErrors.length > 0 && (
+                    <div className="rounded-xl border border-red-200 bg-red-50 p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <AlertTriangle size={13} className="text-red-500 shrink-0" />
+                          <p className="text-[12px] font-bold text-red-700">
+                            {rowErrors.length} row{rowErrors.length > 1 ? "s have" : " has"} errors
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {tableFilterMode !== "errors" && (
+                            <button
+                              type="button"
+                              onClick={() => setTableFilterMode("errors")}
+                              className="text-[10px] font-bold text-red-600 hover:text-red-800 underline shrink-0"
+                            >
+                              Filter table
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={handleRemoveErrorRows}
+                            className="text-[10px] font-bold text-red-700 hover:text-red-900 bg-red-100 hover:bg-red-200 px-2 py-0.5 rounded transition-colors shrink-0"
+                            title="Remove all rows that currently have errors"
+                          >
+                            Remove error rows
+                          </button>
+                        </div>
                       </div>
-                      <MappingPanel
-                        unmatchedCategories={unmatchedCategories}
-                        unmatchedUnits={unmatchedUnits}
-                        categories={categories}
-                        units={units}
-                        categoryMapping={categoryMapping}
-                        unitMapping={unitMapping}
-                        onCategoryMap={(text, id) => setCategoryMapping((prev) => ({ ...prev, [text]: id }))}
-                        onUnitMap={(text, id) => setUnitMapping((prev) => ({ ...prev, [text]: id }))}
-                        loadingDropdowns={loadingDropdowns}
-                      />
-                    </>
-                  ) : (
-                    <div className="space-y-3">
-                      {/* Validation errors summary */}
-                      {rowErrors.length > 0 && (
-                        <div className="rounded-xl border border-red-200 bg-red-50 p-3 space-y-2">
-                          <div className="flex items-center gap-2">
-                            <AlertTriangle size={13} className="text-red-500" />
-                            <p className="text-[12px] font-bold text-red-700">
-                              {rowErrors.length} row{rowErrors.length > 1 ? "s have" : " has"} errors
-                            </p>
-                          </div>
-                          <div className="space-y-1 max-h-32 overflow-y-auto">
-                            {rowErrors.slice(0, 8).map((re) => (
-                              <div key={re.rowIndex} className="text-[10px] text-red-600">
-                                <span className="font-bold">Row {re.rowIndex}:</span>{" "}
-                                {Object.values(re.errors).join(", ")}
+                      {mappingErrorRowIndices.size > 0 && (
+                        <p className="text-[10px] text-amber-700 font-semibold">
+                          +{mappingErrorRowIndices.size} row(s) with unmapped category/unit
+                        </p>
+                      )}
+                      <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                        {rowErrors.map((re) => {
+                          const rowItem = rows.find((r) => r._rowIndex === re.rowIndex);
+                          const rowName = rowItem?.name ? String(rowItem.name).trim() : "";
+                          return (
+                            <div
+                              key={re.rowIndex}
+                              className="text-[10px] text-red-700 bg-white/80 border border-red-100 rounded-lg px-2 py-1.5"
+                            >
+                              <div className="font-bold text-slate-800 flex items-center justify-between gap-1">
+                                <span>Row {re.rowIndex}</span>
+                                {rowName && (
+                                  <span className="truncate font-semibold text-slate-500 max-w-[140px]" title={rowName}>
+                                    {rowName}
+                                  </span>
+                                )}
                               </div>
-                            ))}
-                            {rowErrors.length > 8 && (
-                              <p className="text-[10px] text-red-400 font-semibold">+{rowErrors.length - 8} more</p>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                      {rowErrors.length === 0 && (
-                        <div className="flex flex-col items-center gap-2 py-6">
-                          <CheckCheck size={28} className="text-emerald-400" />
-                          <p className="text-[12px] font-bold text-slate-700">All rows are valid!</p>
-                          <p className="text-[11px] text-slate-400">Click import to proceed.</p>
-                        </div>
-                      )}
+                              <p className="text-red-600 mt-0.5 leading-snug">
+                                {Object.values(re.errors).join("; ")}
+                              </p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {!hasCategoryUnit && errorCount === 0 && (
+                    <div className="flex flex-col items-center gap-2 py-6">
+                      <CheckCheck size={28} className="text-emerald-400" />
+                      <p className="text-[12px] font-bold text-slate-700">All rows are valid!</p>
+                      <p className="text-[11px] text-slate-400">Click import to proceed.</p>
                     </div>
                   )}
                 </div>
@@ -1420,7 +1877,7 @@ const ExcelImportModal: FC<ExcelImportModalProps> = ({
               <div className="text-center">
                 <p className="text-[16px] font-bold text-slate-800">Importing {meta.label}…</p>
                 <p className="text-[12px] text-slate-500 mt-1">
-                  Processing in batches of 100 items ({rows.length} total records)
+                  Processing in batches of 100 items ({submittingTotal || validRowCount} valid records)
                 </p>
               </div>
               <div className="w-full max-w-sm space-y-2">
@@ -1569,14 +2026,24 @@ const ExcelImportModal: FC<ExcelImportModalProps> = ({
             {step === "mapping" && (
               <button
                 onClick={handleSubmit}
-                disabled={validRowCount === 0 || (hasCategoryUnit && !allMappingsDone)}
-                title={hasCategoryUnit && !allMappingsDone ? "Resolve all category & unit mappings first" : ""}
+                disabled={errorCount > 0 || validRowCount === 0 || (hasCategoryUnit && !allMappingsDone)}
+                title={
+                  hasCategoryUnit && !allMappingsDone
+                    ? "Resolve all category & unit mappings first"
+                    : errorCount > 0
+                      ? `Fix or remove ${errorCount} error row(s) before importing`
+                      : validRowCount === 0
+                        ? "No valid rows to import"
+                        : ""
+                }
                 className="h-9 px-5 rounded-md bg-slate-900 text-white text-[12px] font-medium flex items-center gap-1.5 hover:bg-slate-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Upload size={14} />
                 {hasCategoryUnit && !allMappingsDone
                   ? `Resolve ${unmatchedCategories.length + unmatchedUnits.length} mapping(s)`
-                  : `Import ${validRowCount} ${meta.label}`}
+                  : errorCount > 0
+                    ? `Fix ${errorCount} Error(s) Before Import`
+                    : `Import ${validRowCount} ${meta.label}`}
               </button>
             )}
 

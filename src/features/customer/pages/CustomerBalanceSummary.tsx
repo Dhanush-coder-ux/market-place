@@ -8,7 +8,8 @@ import { StatCard } from "@/components/common/StatsCard";
 
 import { GradientButton, SearchBar, Button } from "@/components/ui";
 import { useBusinessApi } from "@/context/BusinessApiContext";
-import { SHOP_ID } from "@/services/endpoints";
+import { useApi } from "@/context/ApiContext";
+import { ENDPOINTS, getShopId } from "@/services/endpoints";
 import type { CustomerRecord } from "@/types/api";
 import { useToast } from "@/context/ToastContext";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
@@ -16,6 +17,8 @@ import { ColumnPicker } from "@/components/common/ColumnPicker";
 import { RightSidebarFilter } from "@/components/common/RightSidebarFilter";
 import { useEffect, useMemo, useState, useCallback } from "react";
 import { RecordPaymentModal } from "@/features/customer/components/RecordPaymentModal";
+import { useInfiniteScroll } from "@/hooks/useInfiniteScroll";
+import { PaginationFooter, PaginationCountPill } from "@/components/common/PaginationFooter";
 
 
 export default function CustomerBalanceSummary() {
@@ -27,19 +30,27 @@ export default function CustomerBalanceSummary() {
     window.open(`${window.location.pathname}?mode=clean`, "_blank", "noopener,noreferrer");
   };
 
-  const { setActions } = useHeader();
+  const { setActions, setBottomActions } = useHeader();
   const { customer } = useBusinessApi();
+  const { postData, getLastError, clearError } = useApi();
   const { showToast } = useToast();
 
-  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+  const [isBulkDeleteDialogOpen, setIsBulkDeleteDialogOpen] = useState(false);
   const [customerToDelete, setCustomerToDelete] = useState<CustomerRecord | null>(null);
+  const [selectedCustomers, setSelectedCustomers] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchTerm), 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
 
   const handleRefresh = useCallback(() => {
     setIsRefreshing(true);
@@ -89,49 +100,100 @@ export default function CustomerBalanceSummary() {
     return () => setActions(null);
   }, [setActions, navigate, isCleanMode, isRefreshing, handleRefresh]);
 
+  const fetchPage = useCallback(async (limit: number, offset: number, filters: any) => {
+    const targetShopId = getShopId();
+    if (!targetShopId) return { items: [], hasMore: false, total: 0 };
+    const params: Record<string, string> = {
+      limit: limit.toString(),
+      offset: offset.toString(),
+      include_meta: "true",
+    };
+    if (filters.search) params.q = filters.search;
+    if (filters.fromDate) params.from_date = filters.fromDate;
+    if (filters.toDate) params.to_date = filters.toDate;
+
+    const res = await customer.getCustomersByShopId(targetShopId, params);
+    let data: CustomerRecord[] = [];
+    let total = 0;
+    if (res) {
+      const actualData = res.data;
+      const listRaw = Array.isArray(actualData)
+        ? actualData
+        : (actualData?.customers ?? actualData?.datas ?? []);
+      data = (Array.isArray(listRaw) ? listRaw : [listRaw]).filter(Boolean);
+      total = actualData?.total_count ?? actualData?.total ?? actualData?.overall_datas?.total_customers ?? 0;
+    }
+
+    return {
+      items: data,
+      hasMore: total > 0 ? data.length === limit && (offset * limit) < total : data.length === limit,
+      total,
+    };
+  }, [customer]);
+
+  const infiniteFilters = useMemo(() => ({
+    search: debouncedSearch,
+    fromDate,
+    toDate,
+    refreshKey,
+  }), [debouncedSearch, fromDate, toDate, refreshKey]);
+
+  const {
+    items: customers,
+    loading,
+    loadingMore,
+    hasMore,
+    loadMore,
+    totalCount,
+    lastElementRef,
+  } = useInfiniteScroll<CustomerRecord, typeof infiniteFilters>({
+    fetchPage,
+    filters: infiniteFilters,
+    limit: 100,
+  });
+
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false
+  );
   useEffect(() => {
-    const params: Record<string, string> = { limit: "100", offset: "1" };
-    if (searchTerm) params.q = searchTerm;
-    if (fromDate) params.from_date = fromDate;
-    if (toDate) params.to_date = toDate;
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 768px)");
+    const update = () => setIsMobile(!mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
 
-    customer.getCustomersByShopId(localStorage.getItem('shop_id') || SHOP_ID, params).then((res) => {
-      if (res) {
-        let actualData = res.data;
-        if (actualData && typeof actualData === 'object' && !Array.isArray(actualData) && 'datas' in actualData) {
-          actualData = actualData.datas;
-        }
-        const raw: CustomerRecord[] = Array.isArray(actualData) ? actualData : [actualData];
-        const data: CustomerRecord[] = raw.filter(Boolean); // guard against null entries from API
-        setCustomers(data);
-
-        // Detect unique keys from both root and datas field
-        const keys = new Set<string>();
-        data.forEach((c: any) => {
-          if (!c) return;
-          // Root level keys from schema
-          const rootKeys = ["email", "mobile_number", "outstanding", "credit_limit", "can_have_credit", "ui_id", "created_at", "updated_at"];
-          rootKeys.forEach(k => keys.add(k));
-
-          // Nested datas keys
-          if (c.datas) {
-            Object.keys(c.datas).forEach(k => {
-              if (k !== "address") { // address is usually too long for a table cell
-                keys.add(k);
-              }
-            });
-          }
+  useEffect(() => {
+    if (!customers || customers.length === 0) return;
+    const keys = new Set<string>();
+    customers.forEach((c: any) => {
+      if (!c) return;
+      ["email", "mobile_number", "outstanding", "credit_limit", "can_have_credit", "ui_id", "created_at", "updated_at"].forEach(k => keys.add(k));
+      if (c.datas) {
+        Object.keys(c.datas).forEach(k => {
+          if (k !== "address") keys.add(k);
         });
-        setAvailableKeys(Array.from(keys).sort());
       }
     });
-  }, [refreshKey, searchTerm, fromDate, toDate]);
+    setAvailableKeys(Array.from(keys).sort());
+  }, [customers]);
 
   const handleDelete = async () => {
     if (!customerToDelete) return;
     try {
-      await customer.deleteCustomer(localStorage.getItem('shop_id') || SHOP_ID, customerToDelete.id);
+      const targetShopId = getShopId();
+      if (!targetShopId) {
+        showToast("Shop ID not found", "error");
+        return;
+      }
+      await customer.deleteCustomer(targetShopId, customerToDelete.id);
       showToast("Customer deleted successfully", "success");
+      setSelectedCustomers(prev => {
+        const next = new Set(prev);
+        next.delete(customerToDelete.id);
+        return next;
+      });
       setRefreshKey(prev => prev + 1);
     } catch (err: any) {
       showToast(err?.message || "Failed to delete customer", "error");
@@ -140,6 +202,92 @@ export default function CustomerBalanceSummary() {
       setCustomerToDelete(null);
     }
   };
+
+  const toggleSelectCustomer = useCallback((id: string) => {
+    setSelectedCustomers(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleBulkDelete = () => {
+    if (selectedCustomers.size === 0) return;
+    setIsBulkDeleteDialogOpen(true);
+  };
+
+  const handleBulkDeleteConfirm = async () => {
+    if (selectedCustomers.size === 0) return;
+    setIsBulkDeleteDialogOpen(false);
+    const targetShopId = getShopId();
+    if (!targetShopId) {
+      showToast("Shop ID not found", "error");
+      return;
+    }
+    try {
+      const res: any = await postData(
+        `${ENDPOINTS.CUSTOMERS}/${targetShopId}/bulk-delete`,
+        { ids: Array.from(selectedCustomers) }
+      );
+      if (!res) {
+        const errMsg = getLastError();
+        clearError();
+        showToast(errMsg || "You are not authorized or failed to delete selected customers.", "error");
+        return;
+      }
+      const resData = res?.data || res;
+      const deletedCount = resData?.deleted_count ?? 0;
+      const failedCount = resData?.failed_count ?? 0;
+      const total = resData?.total ?? selectedCustomers.size;
+
+      if (failedCount === 0) {
+        showToast(`Successfully deleted all ${deletedCount} selected customers.`, "success");
+      } else if (deletedCount > 0) {
+        showToast(`Deleted ${deletedCount} of ${total} customers. ${failedCount} could not be deleted.`, "warning");
+      } else {
+        showToast(`Could not delete selected customers (${failedCount} failed).`, "error");
+      }
+      setSelectedCustomers(new Set());
+      setRefreshKey(prev => prev + 1);
+    } catch (err: any) {
+      showToast(err?.message || "Failed to bulk delete customers", "error");
+    }
+  };
+
+  useEffect(() => {
+    if (selectedCustomers.size >= 1) {
+      setBottomActions(
+        <div className="flex items-center justify-between w-full animate-in fade-in slide-in-from-right-4 duration-300">
+          <div className="flex items-center gap-3">
+            <div className="w-7 h-7 rounded-md bg-blue-500 text-white flex items-center justify-center text-[10px] font-black shrink-0">
+              C
+            </div>
+            <div>
+              <p className="text-[12px] font-bold text-slate-800 leading-tight">
+                Selected {selectedCustomers.size} {selectedCustomers.size === 1 ? "Customer" : "Customers"}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleBulkDelete}
+              className="h-8 px-3 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 font-bold text-[11px] transition-colors flex items-center gap-1.5"
+            >
+              <Trash2 size={13} />
+              Delete All
+            </button>
+          </div>
+        </div>
+      );
+    } else {
+      setBottomActions(null);
+    }
+    return () => setBottomActions(null);
+  }, [selectedCustomers, setBottomActions]);
 
 
 
@@ -168,6 +316,17 @@ export default function CustomerBalanceSummary() {
       return matchesSearch;
     });
   }, [customers, searchTerm]);
+
+  const toggleSelectAllCustomers = useCallback(() => {
+    const allSelected =
+      filteredCustomers.length > 0 &&
+      filteredCustomers.every(c => selectedCustomers.has(c.id));
+    if (allSelected) {
+      setSelectedCustomers(new Set());
+    } else {
+      setSelectedCustomers(new Set(filteredCustomers.map(c => c.id)));
+    }
+  }, [filteredCustomers, selectedCustomers]);
 
   const activeFilters = [
     fromDate,
@@ -251,6 +410,17 @@ export default function CustomerBalanceSummary() {
         />
 
         <div className="flex-1" />
+
+        {(!loading || customers.length > 0) && (
+          <PaginationCountPill
+            loadedCount={customers.length}
+            totalCount={Math.max(customers.length, totalCount || customers.length)}
+            filteredCount={filteredCustomers.length}
+            isFilteredNarrowed={filteredCustomers.length !== customers.length}
+            itemLabel="customers"
+            icon={<Users size={13} className="text-slate-500 shrink-0" />}
+          />
+        )}
       </div>
 
       <RightSidebarFilter
@@ -292,6 +462,7 @@ export default function CustomerBalanceSummary() {
             <div className="py-16 text-center text-slate-400 italic font-medium text-sm">No customers found.</div>
           ) : (
             filteredCustomers.map((c) => {
+              const isSelected = selectedCustomers.has(c.id);
               const phone = (c as any).contact_infos?.mobile_number || c.mobile_number;
               const email = (c as any).contact_infos?.email || c.email;
               const outstanding = Number(c.outstanding_infos?.amount ?? c.outstanding ?? c.datas?.outstanding_balance ?? 0);
@@ -302,9 +473,18 @@ export default function CustomerBalanceSummary() {
                 <div
                   key={`mob-cbal-${c.id}`}
                   onClick={() => navigate(`/customers/${c.id}`)}
-                  className="rounded-xl border border-slate-200 bg-white p-3 shadow-xs active:scale-[0.99] transition-all cursor-pointer"
+                  className={`rounded-xl border p-3 shadow-xs active:scale-[0.99] transition-all cursor-pointer ${
+                    isSelected ? "border-blue-400 bg-blue-50/30" : "border-slate-200 bg-white"
+                  }`}
                 >
                   <div className="flex items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleSelectCustomer(c.id)}
+                      onClick={(e) => e.stopPropagation()}
+                      className="mt-1 rounded border-slate-300 text-blue-600 focus:ring-blue-500/20 w-4 h-4 shrink-0"
+                    />
                     <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-blue-600 to-blue-400 flex items-center justify-center text-white text-sm font-bold shrink-0">
                       {String(c.name || "?")[0].toUpperCase()}
                     </div>
@@ -374,12 +554,21 @@ export default function CustomerBalanceSummary() {
               );
             })
           )}
+          <div ref={isMobile ? lastElementRef : null} className="h-4 w-full" />
         </div>
 
         <div className="hidden md:block overflow-x-auto overflow-y-auto flex-1 min-h-0 pf-scroll">
           <table className="w-full text-left border-collapse">
             <thead className="sticky top-0 z-20 bg-slate-50/95 backdrop-blur-sm shadow-sm">
               <tr className="text-slate-400 text-[10px] font-bold border-b border-slate-100">
+                <th className="px-4 py-4 w-10 text-center">
+                  <input
+                    type="checkbox"
+                    checked={filteredCustomers.length > 0 && filteredCustomers.every(c => selectedCustomers.has(c.id))}
+                    onChange={toggleSelectAllCustomers}
+                    className="rounded border-slate-350 text-blue-600 focus:ring-blue-500/20 cursor-pointer"
+                  />
+                </th>
                 <th className="px-6 py-4 whitespace-nowrap min-w-[200px]">Customer</th>
                 {selectedKeys.map(key => (
                   <th key={key} className="px-6 py-4 whitespace-nowrap capitalize">{key.replace(/_/g, ' ')}</th>
@@ -390,15 +579,25 @@ export default function CustomerBalanceSummary() {
             <tbody className="divide-y divide-slate-50">
               {filteredCustomers.length === 0 ? (
                 <tr>
-                  <td colSpan={selectedKeys.length + 2} className="py-20 text-center text-slate-400 italic font-medium">No customers found.</td>
+                  <td colSpan={selectedKeys.length + 3} className="py-20 text-center text-slate-400 italic font-medium">No customers found.</td>
                 </tr>
               ) : (
-                filteredCustomers.map((c) => (
+                filteredCustomers.map((c) => {
+                  const isSelected = selectedCustomers.has(c.id);
+                  return (
                   <tr
                     key={c.id}
-                    className="group hover:bg-blue-50/30 transition-all cursor-pointer"
+                    className={`group transition-all cursor-pointer ${isSelected ? "bg-blue-50 border-l-2 border-l-blue-500" : "hover:bg-blue-50/30"}`}
                     onClick={() => navigate(`/customers/${c.id}`)}
                   >
+                    <td className="px-4 py-4 w-10 text-center" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectCustomer(c.id)}
+                        className="rounded border-slate-350 text-blue-600 focus:ring-blue-500/20 cursor-pointer"
+                      />
+                    </td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="flex items-center gap-3">
                         <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-blue-600 to-blue-400 flex items-center justify-center text-white text-sm font-bold shadow-lg shadow-blue-100">
@@ -511,11 +710,26 @@ export default function CustomerBalanceSummary() {
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
+          <div ref={!isMobile ? lastElementRef : null} className="h-4 w-full" />
         </div>
+
+        {!loading && customers.length > 0 && (
+          <PaginationFooter
+            loadedCount={customers.length}
+            totalCount={Math.max(customers.length, totalCount || customers.length)}
+            filteredCount={filteredCustomers.length}
+            isFilteredNarrowed={filteredCustomers.length !== customers.length}
+            itemLabel="customers"
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            onLoadMore={loadMore}
+          />
+        )}
       </div>
 
       <ConfirmDialog
@@ -525,6 +739,16 @@ export default function CustomerBalanceSummary() {
         title="Remove Customer"
         description={`Are you sure you want to remove ${customerToDelete?.name}? This action cannot be undone.`}
         confirmText="Remove Customer"
+        type="danger"
+      />
+
+      <ConfirmDialog
+        isOpen={isBulkDeleteDialogOpen}
+        onClose={() => setIsBulkDeleteDialogOpen(false)}
+        onConfirm={handleBulkDeleteConfirm}
+        title="Delete Selected Customers"
+        description={`Are you sure you want to delete all ${selectedCustomers.size} selected customers? This action cannot be undone.`}
+        confirmText={`Delete ${selectedCustomers.size} Customers`}
         type="danger"
       />
 

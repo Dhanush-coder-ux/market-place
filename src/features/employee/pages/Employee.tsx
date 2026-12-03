@@ -4,7 +4,7 @@ import { StatCard } from '@/components/common/StatsCard';
 import SkeletonLoader from "@/components/common/SkeletonLoader";
 import { GradientButton, SearchBar, Button } from '@/components/ui';
 import { useApi } from '@/context/ApiContext';
-import { ENDPOINTS, SHOP_ID } from '@/services/endpoints';
+import { ENDPOINTS, getShopId } from '@/services/endpoints';
 import type { EmployeeRecord } from '@/types/api';
 import { useHeader } from '@/context/HeaderContext';
 import { useToast } from '@/context/ToastContext';
@@ -14,9 +14,11 @@ import { RightSidebarFilter } from '@/components/common/RightSidebarFilter';
 import { employeeApi } from '@/services/api/employee';
 import { useEffect, useMemo, useState, useRef, useCallback } from 'react';
 import ActionMenu, { ActionMenuItem } from '@/components/common/ActionMenu';
+import { useInfiniteScroll } from '@/hooks/useInfiniteScroll';
+import { PaginationFooter, PaginationCountPill } from '@/components/common/PaginationFooter';
 
 export default function Employee() {
-  const { getData, postData, deleteData, loading, error, clearError } = useApi();
+  const { getData, postData, deleteData, loading, error, clearError, getLastError } = useApi();
   const { showToast } = useToast();
 
   useEffect(() => {
@@ -35,7 +37,6 @@ export default function Employee() {
 
   const { setActions, setBottomActions } = useHeader();
 
-  const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [fromDate, setFromDate] = useState<string>("");
@@ -99,45 +100,103 @@ export default function Employee() {
     return () => clearTimeout(timer);
   }, [searchTerm]);
 
+  const fetchPage = useCallback(async (limit: number, offset: number, filters: any) => {
+    const targetShopId = getShopId();
+    if (!targetShopId) return { items: [], hasMore: false, total: 0 };
+    const params: Record<string, string> = {
+      limit: limit.toString(),
+      offset: offset.toString(),
+      include_meta: "true",
+    };
+    if (filters.search) params.q = filters.search;
+    if (filters.fromDate) params.from_date = filters.fromDate;
+    if (filters.toDate) params.to_date = filters.toDate;
+
+    const res = await getData(`${ENDPOINTS.EMPLOYEES}/by/shop/${targetShopId}`, params);
+    let data: EmployeeRecord[] = [];
+    let total = 0;
+    let overallDatas: any = null;
+    if (res) {
+      const raw = res.data?.datas ? res.data.datas : (Array.isArray(res.data) ? res.data : [res.data]);
+      data = (Array.isArray(raw) ? raw : [raw]).filter(Boolean);
+      overallDatas = res.data?.overall_datas ?? null;
+      total = res.data?.total_count ?? res.data?.total ?? overallDatas?.total_employees ?? 0;
+    }
+
+    return {
+      items: data,
+      hasMore: total > 0 ? data.length === limit && (offset * limit) < total : data.length === limit,
+      stats: overallDatas,
+      total,
+    };
+  }, [getData]);
+
+  const infiniteFilters = useMemo(() => ({
+    search: debouncedSearch,
+    fromDate,
+    toDate,
+    refreshKey,
+  }), [debouncedSearch, fromDate, toDate, refreshKey]);
+
+  const {
+    items: employees,
+    loading: listLoading,
+    loadingMore,
+    hasMore,
+    loadMore,
+    totalCount,
+    stats: empStats,
+    lastElementRef,
+  } = useInfiniteScroll<EmployeeRecord, typeof infiniteFilters>({
+    fetchPage,
+    filters: infiniteFilters,
+    limit: 100,
+  });
+
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false
+  );
   useEffect(() => {
-    const params: Record<string, string> = { limit: "50", offset: "1" };
-    // Fetch all and perform search locally to avoid backend issues
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 768px)");
+    const update = () => setIsMobile(!mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
 
-    getData(`${ENDPOINTS.EMPLOYEES}/by/shop/${SHOP_ID}`, params).then((res) => {
-      if (res) {
-        const data: EmployeeRecord[] = res.data?.datas ? res.data.datas : (Array.isArray(res.data) ? res.data : [res.data]);
-        setEmployees(data);
-
-        // Detect unique keys from both root and datas field
-        const keys = new Set<string>();
-        data.forEach((e: any) => {
-          // Root level keys
-          Object.keys(e).forEach(k => {
-            if (!["id", "shop_id", "ui_id", "name", "datas", "created_at", "updated_at", "joined_date"].includes(k)) {
-              keys.add(k);
-            }
-          });
-          // Nested datas keys
-          if (e.datas) {
-            Object.keys(e.datas).forEach(k => {
-              if (!["id", "shop_id", "name", "salary_range", "address"].includes(k)) {
-                keys.add(k);
-              }
-            });
+  useEffect(() => {
+    if (!employees || employees.length === 0) return;
+    const keys = new Set<string>();
+    employees.forEach((e: any) => {
+      if (!e) return;
+      Object.keys(e).forEach(k => {
+        if (!["id", "shop_id", "ui_id", "name", "datas", "created_at", "updated_at", "joined_date"].includes(k)) {
+          keys.add(k);
+        }
+      });
+      if (e.datas) {
+        Object.keys(e.datas).forEach(k => {
+          if (!["id", "shop_id", "name", "salary_range", "address"].includes(k)) {
+            keys.add(k);
           }
-          keys.add("joined_date");
         });
-        const sortedKeys = Array.from(keys).sort();
-        setAvailableKeys(sortedKeys);
       }
+      keys.add("joined_date");
     });
-  }, [refreshKey]); // Fetch only on refreshKey change
+    setAvailableKeys(Array.from(keys).sort());
+  }, [employees]);
 
   const handleDelete = async () => {
     if (!employeeToDelete) return;
     try {
+      const targetShopId = getShopId();
+      if (!targetShopId) {
+        showToast("Shop ID not found", "error");
+        return;
+      }
       const targetId = String(employeeToDelete.employee_id || employeeToDelete.id);
-      const res = await deleteData(`${ENDPOINTS.EMPLOYEES}/${SHOP_ID}/${targetId}`);
+      const res = await deleteData(`${ENDPOINTS.EMPLOYEES}/${targetShopId}/${targetId}`);
       if (res) {
         showToast("Employee deleted successfully", "success");
         setSelectedEmployees(prev => {
@@ -163,12 +222,22 @@ export default function Employee() {
   const handleBulkDeleteConfirm = async () => {
     if (selectedEmployees.size === 0) return;
     setIsBulkDeleteDialogOpen(false);
-    const targetShopId = localStorage.getItem('shop_id') || SHOP_ID;
+    const targetShopId = getShopId();
+    if (!targetShopId) {
+      showToast("Shop ID not found", "error");
+      return;
+    }
     try {
       const res: any = await postData(
         `${ENDPOINTS.EMPLOYEES}/${targetShopId}/bulk-delete`,
         { ids: Array.from(selectedEmployees) }
       );
+      if (!res) {
+        const errMsg = getLastError();
+        clearError();
+        showToast(errMsg || "You are not authorized or failed to delete selected employees.", "error");
+        return;
+      }
       const resData = res?.data || res;
       const deletedCount = resData?.deleted_count ?? 0;
       const failedCount = resData?.failed_count ?? 0;
@@ -190,7 +259,7 @@ export default function Employee() {
 
   const handleResendVerification = async (emp: EmployeeRecord) => {
     const empId = emp?.employee_id || emp?.id || (emp as any)?._id;
-    const currentShopId = emp?.shop_id || localStorage.getItem("shop_id") || SHOP_ID;
+    const currentShopId = emp?.shop_id || getShopId();
 
     if (!empId || !currentShopId) {
       showToast("Missing employee ID or shop ID", "error");
@@ -247,7 +316,7 @@ export default function Employee() {
   
 
   useEffect(() => {
-    if (selectedEmployees.size > 1) {
+    if (selectedEmployees.size >= 1) {
       setBottomActions(
         <div className="flex items-center justify-between w-full animate-in fade-in slide-in-from-right-4 duration-300">
           <div className="flex items-center gap-3">
@@ -255,13 +324,15 @@ export default function Employee() {
               E
             </div>
             <div>
-              <p className="text-[12px] font-bold text-slate-800 leading-tight">Selected {selectedEmployees.size} Employees</p>
+              <p className="text-[12px] font-bold text-slate-800 leading-tight">
+                Selected {selectedEmployees.size} {selectedEmployees.size === 1 ? "Employee" : "Employees"}
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
             <button
               onClick={handleBulkDelete}
-              className="h-8 px-3 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-red-655 font-bold text-[11px] transition-colors flex items-center gap-1.5"
+              className="h-8 px-3 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 font-bold text-[11px] transition-colors flex items-center gap-1.5"
             >
               <Trash2 size={13} />
               Delete All
@@ -272,9 +343,10 @@ export default function Employee() {
     } else {
       setBottomActions(null);
     }
+    return () => setBottomActions(null);
   }, [selectedEmployees, setBottomActions]);
 
-  if (loading && employees.length === 0 && !searchTerm && !debouncedSearch) {
+  if ((loading || listLoading) && employees.length === 0 && !searchTerm && !debouncedSearch) {
     return (
       <div className="flex-1 p-6">
         <SkeletonLoader variant="list" rows={8} showStats={true} />
@@ -298,7 +370,7 @@ export default function Employee() {
             icon={<Users size={18} />}
             iconBg="bg-blue-50 text-blue-650"
             label="Total Members"
-            value={employees.length.toString()}
+            value={Math.max(employees.length, totalCount || empStats?.total_employees || employees.length).toString()}
             subValue="active members"
           />
         </div>
@@ -332,6 +404,17 @@ export default function Employee() {
           className="h-8 px-3 rounded-md border border-slate-200 text-slate-655 bg-white hover:bg-slate-50 active:scale-95 transition-all text-xs font-semibold shadow-sm shrink-0 flex items-center justify-center gap-1.5"
         />
         <div className="flex-1" />
+
+        {(!listLoading || employees.length > 0) && (
+          <PaginationCountPill
+            loadedCount={employees.length}
+            totalCount={Math.max(employees.length, totalCount || empStats?.total_employees || employees.length)}
+            filteredCount={filteredEmployees.length}
+            isFilteredNarrowed={filteredEmployees.length !== employees.length}
+            itemLabel="employees"
+            icon={<Users size={13} className="text-slate-500 shrink-0" />}
+          />
+        )}
       </div>
 
       <RightSidebarFilter
@@ -468,6 +551,7 @@ export default function Employee() {
               );
             })
           )}
+          <div ref={isMobile ? lastElementRef : null} className="h-4 w-full" />
         </div>
 
         <div className="hidden md:block overflow-x-auto overflow-y-auto flex-1 pf-scroll">
@@ -486,7 +570,7 @@ export default function Employee() {
                         setSelectedEmployees(new Set(filteredEmployees.map(emp => String(emp.employee_id || emp.id))));
                       }
                     }}
-                    className="rounded border-slate-350 text-blue-605 focus:ring-blue-500/20 cursor-pointer"
+                    className="rounded border-slate-350 text-blue-600 focus:ring-blue-500/20 cursor-pointer"
                   />
                 </th>
                 <th className="px-4 py-3 text-[10px] font-semibold text-slate-500 uppercase tracking-wider whitespace-nowrap min-w-[200px]">Employee Name</th>
@@ -619,7 +703,21 @@ export default function Employee() {
               )}
             </tbody>
           </table>
+          <div ref={!isMobile ? lastElementRef : null} className="h-4 w-full" />
         </div>
+
+        {!listLoading && employees.length > 0 && (
+          <PaginationFooter
+            loadedCount={employees.length}
+            totalCount={Math.max(employees.length, totalCount || empStats?.total_employees || employees.length)}
+            filteredCount={filteredEmployees.length}
+            isFilteredNarrowed={filteredEmployees.length !== employees.length}
+            itemLabel="employees"
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            onLoadMore={loadMore}
+          />
+        )}
       </div>
 
       <ConfirmDialog

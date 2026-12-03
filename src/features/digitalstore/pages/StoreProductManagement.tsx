@@ -16,7 +16,8 @@ import {
   ChevronLeft, ChevronRight,
 } from "lucide-react";
 import { inventoryApi } from "../../../services/api/inventory";
-import { SHOP_ID } from "../../../services/endpoints";
+import { getShopId, SHOP_ID } from "../../../services/endpoints";
+import { PaginationCountPill } from "@/components/common/PaginationFooter";
 import { useToast } from "../../../context/ToastContext";
 import { RightSidebarFilter } from "@/components/common/RightSidebarFilter";
 import { useNavigate } from "react-router-dom";
@@ -567,8 +568,9 @@ const ProductDashboard = () => {
 
   // Pagination State
   const [page, setPage] = useState(1);
-  const [limit, setLimit] = useState(20);
+  const [limit, setLimit] = useState(100);
   const [hasMore, setHasMore] = useState(true);
+  const [totalCount, setTotalCount] = useState(0);
 
   // Custom Field / Edit Modal State
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -615,13 +617,16 @@ const ProductDashboard = () => {
   const loadProducts = async (currentPage = 1, currentLimit = limit) => {
     try {
       setLoading(true);
-      const res = await inventoryApi.getInventoriesByShop(SHOP_ID, {
+      const res = await inventoryApi.getInventoriesByShop(getShopId() || SHOP_ID, {
         limit: currentLimit.toString(),
-        offset: currentPage.toString()
+        offset: currentPage.toString(),
+        include_meta: "true",
       });
       const rawList = Array.isArray(res?.data)
         ? res.data
         : (res?.data?.inventories ?? (Array.isArray(res?.datas) ? res.datas : (res?.datas?.inventories ?? [])));
+      const total = res?.data?.total_count ?? res?.data?.total ?? 0;
+      setTotalCount(total);
 
       const mapped: Product[] = (rawList || []).map((p: any) => {
         const image = Array.isArray(p.image_url) && p.image_url.length > 0
@@ -749,7 +754,9 @@ const ProductDashboard = () => {
         };
       });
 
-      if (rawList.length < currentLimit) {
+      if (total > 0) {
+        setHasMore(rawList.length === currentLimit && (currentPage * currentLimit) < total);
+      } else if (rawList.length < currentLimit) {
         setHasMore(false);
       } else {
         setHasMore(true);
@@ -1036,9 +1043,13 @@ const ProductDashboard = () => {
         <div className="flex-1" />
 
         {/* Product count */}
-        <span className="text-sm text-slate-500 font-medium whitespace-nowrap">
-          {filtered.length} product{filtered.length !== 1 ? "s" : ""}
-        </span>
+        <PaginationCountPill
+          loadedCount={products.length}
+          totalCount={Math.max(products.length, totalCount || products.length)}
+          filteredCount={filtered.length}
+          isFilteredNarrowed={filtered.length !== products.length}
+          itemLabel="products"
+        />
 
         {/* View toggle */}
         <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg p-1">
@@ -1188,25 +1199,46 @@ const ProductDashboard = () => {
 
           {/* ── Pagination Controls ── */}
           <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mt-2 px-4 py-2.5 bg-white rounded-xl border border-slate-200/80 shadow-xs shrink-0">
-            <div className="flex items-center gap-3 text-xs text-slate-500">
-              <span>Rows per page:</span>
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 font-semibold">
+              <span className="text-slate-500 font-medium">Rows per page:</span>
               <div className="w-20">
                 <ReusableSelect
                   options={[
-                    { label: "10", value: "10" },
                     { label: "20", value: "20" },
                     { label: "50", value: "50" },
-                    { label: "100", value: "100" }
+                    { label: "100", value: "100" },
+                    { label: "200", value: "200" }
                   ]}
                   value={String(limit)}
                   onValueChange={(val) => handleLimitChange(Number(val))}
-                  placeholder="10"
+                  placeholder="100"
                   className="h-7 py-0 px-2 text-xs bg-white"
                 />
               </div>
-              <span className="text-slate-400 border-l border-slate-200 pl-3">
-                Showing {products.length} products on Page {page}
-              </span>
+              {(() => {
+                const startIdx = products.length === 0 ? 0 : ((page - 1) * limit) + 1;
+                const endIdx = ((page - 1) * limit) + products.length;
+                const effTotal = Math.max(endIdx, totalCount || endIdx);
+                const pct = effTotal > 0 ? Math.min(100, Math.round((endIdx / effTotal) * 100)) : 0;
+                return (
+                  <div className="flex flex-wrap items-center gap-2.5 border-l border-slate-200 pl-3">
+                    <span>
+                      Showing {startIdx}–{endIdx} of {effTotal} products
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-slate-50 border border-slate-200 text-[11px] font-bold text-slate-700 tabular-nums">
+                      {endIdx} / {effTotal}
+                    </span>
+                    {effTotal > 0 && (
+                      <div className="hidden sm:block w-24 h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-[#1B5E3A] rounded-full transition-all duration-300"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="flex items-center gap-2">

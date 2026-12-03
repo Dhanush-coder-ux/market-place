@@ -568,7 +568,7 @@ export const ActivityLogPage = () => {
           let action = (log.action || "create").toLowerCase();
           if (action === "created" || action === "create_manual") action = "create";
           if (action === "updated") action = "update";
-          if (action === "deleted") action = "delete";
+          if (action === "deleted" || action === "bulk_deleted") action = "delete";
           if (action === "returned") action = "return";
 
           let parsedChanges = log.changes;

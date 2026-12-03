@@ -13,7 +13,7 @@ import { StatCard } from "@/components/common/StatsCard";
 import { TypeBadge } from "@/components/common/SuperUI";
 import { AntBadge } from "@/components/ui/AntBadge";
 import { useApi } from "@/context/ApiContext";
-import { ENDPOINTS, SHOP_ID } from "@/services/endpoints";
+import { ENDPOINTS, getShopId, SHOP_ID } from "@/services/endpoints";
 import { useHeader } from "@/context/HeaderContext";
 import { ColumnPicker } from "@/components/common/ColumnPicker";
 import { useNavigate, useLocation } from "react-router-dom";
@@ -23,6 +23,8 @@ import { RightSidebarFilter } from "@/components/common/RightSidebarFilter";
 import { useInfiniteScroll } from "@/hooks/useInfiniteScroll";
 import { stockMovAdjApi } from "@/services/api/stockMovAdj";
 import SkeletonLoader from "@/components/common/SkeletonLoader";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { PaginationFooter, PaginationCountPill } from "@/components/common/PaginationFooter";
 
 // ─── Types & Interfaces ──────────────────────────────────────────────────────
 
@@ -514,7 +516,7 @@ export default function StockMovementPage() {
   });
   const [isFilterOpen, setIsFilterOpen] = useState(false);
 
-  const { getData } = useApi();
+  const { getData, postData, getLastError } = useApi();
 
   // --- Header Actions ---
   useEffect(() => {
@@ -552,6 +554,8 @@ export default function StockMovementPage() {
 
   const { setBottomActions } = useHeader();
   const [selectedMovements, setSelectedMovements] = useState<Set<string>>(new Set());
+  const [showBulkDeleteDialog, setShowBulkDeleteDialog] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
 
   const toggleSelectMovement = (id: string) => {
     setSelectedMovements(prev => {
@@ -621,29 +625,70 @@ export default function StockMovementPage() {
     }).catch(() => {});
   }, [getData, refreshKey]);
 
-  const handleBulkDelete = () => {
+  const handleBulkDelete = useCallback(() => {
     if (selectedMovements.size === 0) return;
-    if (window.confirm(`Are you sure you want to delete these ${selectedMovements.size} stock movements?`)) {
-      alert("Delete stock movements requires admin privileges.");
+    setShowBulkDeleteDialog(true);
+  }, [selectedMovements.size]);
+
+  const performBulkDelete = useCallback(async () => {
+    if (selectedMovements.size === 0) return;
+    const ids = Array.from(selectedMovements);
+    const shopId = getShopId() || SHOP_ID;
+    setBulkDeleting(true);
+    try {
+      const res: any = await postData(`${ENDPOINTS.STOCK_MOV_ADJ}/${shopId}/bulk-delete`, { ids });
+      if (!res) {
+        showToast(getLastError() || "Failed to delete selected stock movements.", "error");
+        return;
+      }
+      const resData = res?.data || res;
+      const deletedCount = resData?.deleted_count ?? ids.length;
+      const failedCount = resData?.failed_count ?? 0;
+      const total = resData?.total ?? ids.length;
+
+      if (failedCount === 0) {
+        showToast(`Successfully deleted ${deletedCount} stock movement${deletedCount === 1 ? "" : "s"}.`, "success");
+      } else if (deletedCount > 0) {
+        showToast(`Deleted ${deletedCount} of ${total} stock movements. ${failedCount} could not be deleted.`, "warning");
+      } else {
+        showToast(`Could not delete selected stock movements (${failedCount} failed).`, "error");
+      }
+
+      setShowBulkDeleteDialog(false);
+      setSelectedMovements(new Set());
+      window.dispatchEvent(new CustomEvent('clear-api-cache'));
+      setRefreshKey(prev => prev + 1);
+    } finally {
+      setBulkDeleting(false);
     }
-  };
+  }, [selectedMovements, postData, getLastError, showToast]);
 
   useEffect(() => {
-    if (selectedMovements.size > 1) {
+    if (selectedMovements.size >= 1) {
       setBottomActions(
         <div className="flex items-center justify-between w-full animate-in fade-in slide-in-from-right-4 duration-300">
           <div className="flex items-center gap-3">
-            <div className="w-7 h-7 rounded-md bg-[var(--mv-sales-bg)] text-white flex items-center justify-center text-[10px] font-black shrink-0">
+            <div className="w-7 h-7 rounded-md bg-blue-500 text-white flex items-center justify-center text-[10px] font-black shrink-0">
               <Activity size={14} />
             </div>
             <div>
-              <p className="text-[12px] font-bold text-slate-800 leading-tight">Selected {selectedMovements.size} Stock Movements</p>
+              <p className="text-[12px] font-bold text-slate-800 leading-tight">
+                Selected {selectedMovements.size} Stock Movement{selectedMovements.size === 1 ? "" : "s"}
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
             <button
+              type="button"
+              onClick={() => setSelectedMovements(new Set())}
+              className="h-8 px-3 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 font-semibold text-[11px] transition-colors"
+            >
+              Deselect
+            </button>
+            <button
+              type="button"
               onClick={handleBulkDelete}
-              className="h-8 px-3 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-red-650 font-bold text-[11px] transition-colors flex items-center gap-1.5"
+              className="h-8 px-3 rounded-md border border-red-200 bg-red-600 hover:bg-red-700 text-white font-bold text-[11px] transition-colors flex items-center gap-1.5"
             >
               <Trash2 size={13} />
               Delete All
@@ -654,19 +699,28 @@ export default function StockMovementPage() {
     } else {
       setBottomActions(null);
     }
-  }, [selectedMovements, setBottomActions]);
+    return () => setBottomActions(null);
+  }, [selectedMovements, setBottomActions, handleBulkDelete]);
 
   const fetchPage = useCallback(async (limit: number, offset: number, filters: any) => {
-    const params: any = { limit: limit.toString(), offset: offset.toString() };
+    const params: any = {
+      limit: limit.toString(),
+      offset: offset.toString(),
+      include_meta: "true",
+    };
 
     if (filters.search) params.q = filters.search;
     if (filters.type && filters.type !== "All") params.type = filters.type;
     if (filters.dateFrom) params.from_date = filters.dateFrom;
     if (filters.dateTo) params.to_date = filters.dateTo;
 
-    // Use the new StockAdjMov service endpoint
-    const adjRes = await stockMovAdjApi.getStockMovementsByShop(SHOP_ID, params);
-    const aData: any[] = Array.isArray(adjRes?.data) ? adjRes.data : [];
+    const targetShopId = getShopId() || SHOP_ID;
+    const adjRes = await stockMovAdjApi.getStockMovementsByShop(targetShopId, params);
+    const rawData = adjRes?.data;
+    const aData: any[] = Array.isArray(rawData)
+      ? rawData
+      : (rawData?.movements ?? rawData?.datas ?? []);
+    const total: number = rawData?.total_count ?? rawData?.total ?? 0;
 
     // Map type string to MovementType
     const mapType = (t: string): string => {
@@ -804,9 +858,9 @@ export default function StockMovementPage() {
 
     return {
       items: adjMovements,
-      hasMore: aData.length === limit,
+      hasMore: total > 0 ? aData.length === limit && (offset * limit) < total : aData.length === limit,
       stats: null,
-      total: adjMovements.length
+      total
     };
   }, [getData, refreshKey]);
 
@@ -826,17 +880,20 @@ export default function StockMovementPage() {
   const { items: filtered, loading, loadingMore, hasMore, totalCount, lastElementRef, loadMore } = useInfiniteScroll({
     fetchPage,
     filters,
-    limit: 20
+    limit: 100
   });
 
-  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
-    if (scrollHeight - scrollTop - clientHeight < 350 && hasMore && !loading && !loadingMore) {
-      loadMore();
-    }
-  };
-
-  const isMobile = typeof window !== "undefined" && window.innerWidth < 768;
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 768px)");
+    const update = () => setIsMobile(!mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
 
   const pageData = useMemo(() => {
     let result = [...filtered];
@@ -1008,6 +1065,19 @@ export default function StockMovementPage() {
             className="h-8 px-3 rounded-md border text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition-all shadow-sm shrink-0 "
           />
         </div>
+
+        {(!loading || filtered.length > 0) && (
+          <div className="ml-auto shrink-0">
+            <PaginationCountPill
+              loadedCount={filtered.length}
+              totalCount={Math.max(filtered.length, totalCount || filtered.length)}
+              filteredCount={pageData.length}
+              isFilteredNarrowed={pageData.length !== filtered.length}
+              itemLabel="movements"
+              icon={<Activity size={13} className="text-slate-500 shrink-0" />}
+            />
+          </div>
+        )}
       </div>
 
       <RightSidebarFilter
@@ -1044,7 +1114,7 @@ export default function StockMovementPage() {
       {/* ── Table Section ── */}
       <div className="bg-white border border-slate-100 rounded-lg shadow-sm min-w-0 overflow-hidden flex flex-col flex-1 min-h-0 mt-2">
         {/* Mobile Card View */}
-        <div onScroll={handleScroll} className="md:hidden flex-1 overflow-y-auto p-2.5 space-y-2.5">
+        <div className="md:hidden flex-1 overflow-y-auto p-2.5 space-y-2.5">
           {pageData.length === 0 ? (
             <div className="py-16 text-center text-sm text-slate-400 font-medium">No movements found.</div>
           ) : (
@@ -1067,13 +1137,12 @@ export default function StockMovementPage() {
                 }
                 return total;
               })();
-              const isSelected = selectedMovements.has(m.id);
-              const isMobile = typeof window !== "undefined" && window.innerWidth < 768;
+              const selectionId = m.fullId || m.id;
+              const isSelected = selectedMovements.has(selectionId);
 
               return (
                 <div
                   key={`mob-mvt-${m.id}-${idx}`}
-                  ref={isMobile && idx === pageData.length - 1 ? lastElementRef : null}
                   onClick={() => setSelected(m)}
                   className={`rounded-xl border p-3 transition-all active:scale-[0.99] cursor-pointer ${
                     isSelected ? "border-blue-400 bg-blue-50/30" : "border-slate-200 bg-white shadow-xs"
@@ -1083,7 +1152,7 @@ export default function StockMovementPage() {
                     <input
                       type="checkbox"
                       checked={isSelected}
-                      onChange={() => toggleSelectMovement(m.id)}
+                      onChange={() => toggleSelectMovement(selectionId)}
                       onClick={(e) => e.stopPropagation()}
                       className="mt-1 rounded border-slate-300 text-blue-600 focus:ring-blue-500/20 w-4 h-4 shrink-0"
                     />
@@ -1138,7 +1207,6 @@ export default function StockMovementPage() {
         </div>
 
         <div
-          onScroll={handleScroll}
           className="hidden md:block overflow-auto flex-1 scrollbar-thin scrollbar-thumb-slate-200"
         >
           <table className="w-full text-left border-collapse table-fixed">
@@ -1147,13 +1215,13 @@ export default function StockMovementPage() {
                 <th className="px-4 py-3 w-10 text-center border-r border-slate-100">
                   <input
                     type="checkbox"
-                    checked={pageData.length > 0 && pageData.every(m => selectedMovements.has(m.id))}
+                    checked={pageData.length > 0 && pageData.every(m => selectedMovements.has(m.fullId || m.id))}
                     onChange={() => {
-                      const allSelected = pageData.length > 0 && pageData.every(m => selectedMovements.has(m.id));
+                      const allSelected = pageData.length > 0 && pageData.every(m => selectedMovements.has(m.fullId || m.id));
                       if (allSelected) {
                         setSelectedMovements(new Set());
                       } else {
-                        setSelectedMovements(new Set(pageData.map(m => m.id)));
+                        setSelectedMovements(new Set(pageData.map(m => m.fullId || m.id)));
                       }
                     }}
                     className="rounded border-slate-350 text-[var(--mv-sales-tx)] focus:ring-blue-500/20 cursor-pointer"
@@ -1227,17 +1295,17 @@ export default function StockMovementPage() {
                   return str.length > 30 ? `${str.slice(0, 27)}...` : str;
                 };
 
+                const selectionId = m.fullId || m.id;
                 return (
                   <React.Fragment key={rowKey}>
                     <tr
-                      ref={!(typeof window !== "undefined" && window.innerWidth < 768) && idx === pageData.length - 1 ? lastElementRef : null}
-                      className={`group transition-all cursor-default border-b border-slate-100 last:border-b-0 ${selectedMovements.has(m.id) ? "bg-[var(--mv-sales-bg)] border-l-[var(--mv-sales-dot)]" : "hover:bg-blue-50/30 even:bg-slate-50/20"}`}
+                      className={`group transition-all cursor-default border-b border-slate-100 last:border-b-0 ${selectedMovements.has(selectionId) ? "bg-[var(--mv-sales-bg)] border-l-[var(--mv-sales-dot)]" : "hover:bg-blue-50/30 even:bg-slate-50/20"}`}
                     >
                       <td className="px-4 py-3 align-middle border-r border-slate-100 text-center">
                         <input
                           type="checkbox"
-                          checked={selectedMovements.has(m.id)}
-                          onChange={() => toggleSelectMovement(m.id)}
+                          checked={selectedMovements.has(selectionId)}
+                          onChange={() => toggleSelectMovement(selectionId)}
                           className="rounded border-slate-350 text-[var(--mv-sales-tx)] focus:ring-blue-500/20 cursor-pointer"
                         />
                       </td>
@@ -1355,19 +1423,33 @@ export default function StockMovementPage() {
 
         {loadingMore && <div className="py-4 text-center text-xs text-slate-500">Loading more...</div>}
         {/* Infinite Scroll Footer */}
-        <div className="flex items-center justify-between px-5 py-3 border-t border-slate-200 bg-slate-50/50">
-          <span className="text-xs font-medium text-slate-500">
-            Showing <strong className="text-slate-900">{pageData.length}</strong> {totalCount > 0 ? <>of <strong className="text-slate-900">{Math.max(pageData.length, totalCount || pageData.length)}</strong></> : ''} records
-          </span>
-          <span className="text-[10px] font-bold text-slate-400">
-            {hasMore ? "Scroll down to load more ↓" : "All loaded"}
-          </span>
-        </div>
+        {!loading && filtered.length > 0 && (
+          <PaginationFooter
+            loadedCount={filtered.length}
+            totalCount={Math.max(filtered.length, totalCount || filtered.length)}
+            filteredCount={pageData.length}
+            isFilteredNarrowed={pageData.length !== filtered.length}
+            itemLabel="movements"
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            onLoadMore={loadMore}
+          />
+        )}
       </div>
 
       {/* Overlays */}
       {selectedMvt && <DetailDrawer movement={selectedMvt} onClose={() => setSelected(null)} />}
       {showAdd && <AddMovementModal onClose={() => setShowAdd(false)} />}
+      <ConfirmDialog
+        isOpen={showBulkDeleteDialog}
+        onClose={() => !bulkDeleting && setShowBulkDeleteDialog(false)}
+        onConfirm={performBulkDelete}
+        title="Delete Selected Stock Movements"
+        description={`Are you sure you want to delete ${selectedMovements.size} selected stock movement${selectedMovements.size === 1 ? "" : "s"}? This action cannot be undone.`}
+        confirmText={`Delete ${selectedMovements.size} Movement${selectedMovements.size === 1 ? "" : "s"}`}
+        loading={bulkDeleting}
+        type="danger"
+      />
     </div>
   );
 }

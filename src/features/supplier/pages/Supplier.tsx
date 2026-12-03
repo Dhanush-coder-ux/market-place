@@ -5,7 +5,7 @@ import ExcelImportModal from "@/components/common/ExcelImportModal";
 import { GradientButton, ReusableSelect, SearchBar, Button } from "@/components/ui";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useApi } from "@/context/ApiContext";
-import { ENDPOINTS, SHOP_ID } from "@/services/endpoints";
+import { ENDPOINTS, getShopId } from "@/services/endpoints";
 import { supplierApi } from "@/services/api/supplier";
 import type { SupplierRecord } from "@/types/api";
 import { useHeader } from "@/context/HeaderContext";
@@ -18,6 +18,7 @@ import { RightSidebarFilter } from "@/components/common/RightSidebarFilter";
 import SkeletonLoader from "@/components/common/SkeletonLoader";
 import ActionMenu, { ActionMenuItem } from "@/components/common/ActionMenu";
 import { getSupplierOutstanding } from "../type";
+import { PaginationFooter, PaginationCountPill } from "@/components/common/PaginationFooter";
 
 
 const COLUMN_LABELS: Record<string, string> = {
@@ -33,16 +34,24 @@ const COLUMN_LABELS: Record<string, string> = {
   current_outstanding: "Current Outstanding",
 };
 
-const SupplierRow = ({ sup, isSelected, onSelect, onEdit, onView, onDelete, selectedKeys }: any) => {
+const SupplierRow = ({ sup, isSelected, isChecked, onToggleCheck, onSelect, onEdit, onView, onDelete, selectedKeys }: any) => {
   const navigate = useNavigate();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
 
   return (
     <tr
-      className={`group transition-all cursor-pointer ${isSelected ? "bg-blue-50 border-l-2 border-l-blue-500" : "md:hover:bg-blue-50/30"}`}
+      className={`group transition-all cursor-pointer ${isChecked || isSelected ? "bg-blue-50 border-l-2 border-l-blue-500" : "md:hover:bg-blue-50/30"}`}
       onClick={() => onSelect(sup)}
     >
+      <td className="px-4 py-4 w-10 text-center" onClick={(e) => e.stopPropagation()}>
+        <input
+          type="checkbox"
+          checked={isChecked}
+          onChange={() => onToggleCheck(sup.id)}
+          className="rounded border-slate-350 text-blue-600 focus:ring-blue-500/20 cursor-pointer"
+        />
+      </td>
       <td className="px-6 py-4 whitespace-nowrap">
         <span className="text-[11px] font-mono font-semibold text-slate-700">{sup.ui_id || sup.id?.slice(0, 8)}</span>
       </td>
@@ -118,7 +127,7 @@ const Supplier = () => {
   const location = useLocation();
   const isCleanMode = new URLSearchParams(location.search).get("mode") === "clean";
 
-  const { getData } = useApi();
+  const { getData, postData, getLastError, clearError } = useApi();
   const { setActions, setBottomActions } = useHeader();
   const { showToast } = useToast();
   const { openQuickCreate } = useQuickCreate();
@@ -144,15 +153,21 @@ const Supplier = () => {
   const [refreshKey, setRefreshKey] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+  const [isBulkDeleteDialogOpen, setIsBulkDeleteDialogOpen] = useState(false);
   const [supplierToDelete, setSupplierToDelete] = useState<SupplierRecord | null>(null);
   const [selectedSupplier, setSelectedSupplier] = useState<SupplierRecord | null>(null);
+  const [selectedSuppliers, setSelectedSuppliers] = useState<Set<string>>(new Set());
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [isImportOpen, setIsImportOpen] = useState(false);
 
   const fetchPage = useCallback(async (limit: number, offset: number, filtersState: any) => {
-    const params: Record<string, string> = { limit: limit.toString(), offset: offset.toString() };
+    const params: Record<string, string> = {
+      limit: limit.toString(),
+      offset: offset.toString(),
+      include_meta: "true",
+    };
     if (filtersState.search) params.q = filtersState.search;
     if (filtersState.fromDate) params.from_date = filtersState.fromDate;
     if (filtersState.toDate) params.to_date = filtersState.toDate;
@@ -162,17 +177,18 @@ const Supplier = () => {
     if (filtersState.city && filtersState.city !== "All") params.city = filtersState.city;
     if (filtersState.state && filtersState.state !== "All") params.state = filtersState.state;
 
-    const res = await getData(`${ENDPOINTS.SUPPLIERS}/by/shop/${SHOP_ID}`, params);
+    const currentShopId = getShopId();
+    const res = await getData(`${ENDPOINTS.SUPPLIERS}/by/shop/${currentShopId}`, params);
     let data: SupplierRecord[] = [];
     let total = 0;
     if (res) {
       const rawData = res.data;
-      data = Array.isArray(rawData) ? rawData : (rawData?.datas ?? []);
+      data = Array.isArray(rawData) ? rawData : (rawData?.suppliers ?? rawData?.datas ?? []);
       total = res.data?.total_count ?? res.data?.total ?? (res as any)?.total_count ?? (res as any)?.total ?? 0;
     }
     return {
       items: data,
-      hasMore: data.length === limit,
+      hasMore: total > 0 ? data.length === limit && (offset * limit) < total : data.length === limit,
       total
     };
   }, [getData]);
@@ -191,17 +207,20 @@ const Supplier = () => {
   const { items: suppliers, loading, loadingMore, hasMore, loadMore, totalCount, lastElementRef } = useInfiniteScroll<SupplierRecord, typeof infiniteFilters>({
     fetchPage,
     filters: infiniteFilters,
-    limit: 50
+    limit: 100
   });
 
-  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
-    if (scrollHeight - scrollTop - clientHeight < 350 && hasMore && !loading && !loadingMore) {
-      loadMore();
-    }
-  };
-
-  const isMobile = typeof window !== "undefined" && window.innerWidth < 768;
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 768 : false
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 768px)");
+    const update = () => setIsMobile(!mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
 
   const handleRefresh = useCallback(() => {
     setIsRefreshing(true);
@@ -326,8 +345,96 @@ const Supplier = () => {
     return () => setActions(null);
   }, [setActions, navigate, openQuickCreate, isCleanMode, isRefreshing, handleRefresh]);
 
+  const toggleSelectSupplier = useCallback((id: string) => {
+    setSelectedSuppliers(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleBulkDelete = () => {
+    if (selectedSuppliers.size === 0) return;
+    setIsBulkDeleteDialogOpen(true);
+  };
+
+  const handleBulkDeleteConfirm = async () => {
+    if (selectedSuppliers.size === 0) return;
+    setIsBulkDeleteDialogOpen(false);
+    const currentShopId = getShopId();
+    if (!currentShopId) {
+      showToast("Shop ID not found", "error");
+      return;
+    }
+    try {
+      const res: any = await postData(
+        `${ENDPOINTS.SUPPLIERS}/${currentShopId}/bulk-delete`,
+        { ids: Array.from(selectedSuppliers) }
+      );
+      if (!res) {
+        const errMsg = getLastError();
+        clearError();
+        showToast(errMsg || "You are not authorized or failed to delete selected suppliers.", "error");
+        return;
+      }
+      const resData = res?.data || res;
+      const deletedCount = resData?.deleted_count ?? 0;
+      const failedCount = resData?.failed_count ?? 0;
+      const total = resData?.total ?? selectedSuppliers.size;
+
+      if (failedCount === 0) {
+        showToast(`Successfully deleted all ${deletedCount} selected suppliers.`, "success");
+      } else if (deletedCount > 0) {
+        showToast(`Deleted ${deletedCount} of ${total} suppliers. ${failedCount} could not be deleted.`, "warning");
+      } else {
+        showToast(`Could not delete selected suppliers (${failedCount} failed).`, "error");
+      }
+      if (selectedSupplier && selectedSuppliers.has(selectedSupplier.id)) {
+        setSelectedSupplier(null);
+      }
+      setSelectedSuppliers(new Set());
+      setRefreshKey(prev => prev + 1);
+    } catch (e: any) {
+      showToast(e?.message || "Failed to bulk delete suppliers", "error");
+    }
+  };
+
   useEffect(() => {
-    if (selectedSupplier) {
+    if (selectedSuppliers.size >= 1) {
+      setBottomActions(
+        <div className="flex flex-wrap items-center justify-between gap-2 w-full animate-in fade-in slide-in-from-right-4 duration-300">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="w-7 h-7 rounded-md bg-blue-500 text-white flex items-center justify-center text-[10px] font-black shrink-0">
+              S
+            </div>
+            <div>
+              <p className="text-[12px] font-bold text-slate-800 leading-tight">
+                Selected {selectedSuppliers.size} {selectedSuppliers.size === 1 ? "Supplier" : "Suppliers"}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <button
+              onClick={() => setSelectedSuppliers(new Set())}
+              className="h-8 px-3 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-500 font-semibold text-[11px] transition-colors"
+            >
+              Clear
+            </button>
+            <button
+              onClick={handleBulkDelete}
+              className="h-8 px-3 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 font-bold text-[11px] transition-colors flex items-center gap-1.5"
+            >
+              <Trash2 size={13} />
+              Delete All
+            </button>
+          </div>
+        </div>
+      );
+    } else if (selectedSupplier) {
       setBottomActions(
         <div className="flex flex-wrap items-center justify-between gap-2 w-full animate-in fade-in slide-in-from-right-4 duration-300">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
@@ -371,12 +478,15 @@ const Supplier = () => {
     } else {
       setBottomActions(null);
     }
-  }, [selectedSupplier, setBottomActions, navigate]);
+    return () => setBottomActions(null);
+  }, [selectedSuppliers, selectedSupplier, setBottomActions, navigate]);
 
   const [analyticsStats, setAnalyticsStats] = useState<any>(null);
 
   useEffect(() => {
-    getData(ENDPOINTS.ANALYTICS_SUPPLIER_OVERALL, { shop_id: SHOP_ID })
+    const currentShopId = getShopId();
+    if (!currentShopId) return;
+    getData(ENDPOINTS.ANALYTICS_SUPPLIER_OVERALL, { shop_id: currentShopId })
       .then((res) => {
         const data = res?.data ?? res;
         if (data) {
@@ -493,11 +603,32 @@ const Supplier = () => {
     return result;
   }, [suppliers, debouncedSearch, filters, fromDate, toDate]);
 
+  const toggleSelectAllSuppliers = useCallback(() => {
+    const allSelected =
+      filteredSuppliers.length > 0 &&
+      filteredSuppliers.every((sup: any) => selectedSuppliers.has(sup.id));
+    if (allSelected) {
+      setSelectedSuppliers(new Set());
+    } else {
+      setSelectedSuppliers(new Set(filteredSuppliers.map((sup: any) => sup.id)));
+    }
+  }, [filteredSuppliers, selectedSuppliers]);
+
   const handleDelete = async () => {
     if (!supplierToDelete) return;
     try {
-      await supplierApi.deleteSupplier(SHOP_ID, supplierToDelete.id);
+      const currentShopId = getShopId();
+      if (!currentShopId) {
+        showToast("Shop ID not found", "error");
+        return;
+      }
+      await supplierApi.deleteSupplier(currentShopId, supplierToDelete.id);
       showToast("Supplier deleted successfully", "success");
+      setSelectedSuppliers(prev => {
+        const next = new Set(prev);
+        next.delete(supplierToDelete.id);
+        return next;
+      });
       setRefreshKey(prev => prev + 1);
       setSelectedSupplier(null);
     } catch (e: any) {
@@ -573,6 +704,19 @@ const Supplier = () => {
           labelMap={COLUMN_LABELS}
           className="h-8 px-3 rounded-md border border-slate-200 text-slate-650 bg-white hover:bg-slate-50 active:scale-95 transition-all text-xs font-semibold shadow-sm shrink-0 flex items-center justify-center gap-1.5"
         />
+
+        {(!loading || suppliers.length > 0) && (
+          <div className="ml-auto shrink-0">
+            <PaginationCountPill
+              loadedCount={suppliers.length}
+              totalCount={Math.max(suppliers.length, totalCount || suppliers.length)}
+              filteredCount={filteredSuppliers.length}
+              isFilteredNarrowed={filteredSuppliers.length !== suppliers.length}
+              itemLabel="suppliers"
+              icon={<Building2 size={13} className="text-slate-500 shrink-0" />}
+            />
+          </div>
+        )}
       </div>
 
       {/* Filter Sidebar */}
@@ -680,13 +824,14 @@ const Supplier = () => {
       {/* Table Section */}
       <div className="bg-white rounded-lg shadow-sm border border-slate-100 min-w-0 overflow-hidden flex flex-col flex-1 min-h-0 mt-2">
         {/* Mobile Card View */}
-        <div onScroll={handleScroll} className="md:hidden flex-1 overflow-y-auto p-2.5 space-y-2.5">
+        <div className="md:hidden flex-1 overflow-y-auto p-2.5 space-y-2.5">
           {filteredSuppliers.length === 0 ? (
             <div className="py-16 text-center text-slate-400 font-medium italic text-sm">No suppliers matching your filters.</div>
           ) : (
             filteredSuppliers.map((sup: any) => {
               if (!sup) return null;
               const isSelected = selectedSupplier?.id === sup.id;
+              const isChecked = selectedSuppliers.has(sup.id);
               const outstanding = getSupplierOutstanding(sup);
               const phone = sup.contact_infos?.mobile_number || sup.mobile_number || sup.contact_person_infos?.mobile_number;
               const email = sup.contact_infos?.email || sup.email || sup.contact_person_infos?.email;
@@ -698,10 +843,17 @@ const Supplier = () => {
                   key={`mob-sup-${sup.id}`}
                   onClick={() => navigate(`/supplier/${sup.id}`)}
                   className={`rounded-xl border p-3 transition-all active:scale-[0.99] cursor-pointer ${
-                    isSelected ? "border-blue-400 bg-blue-50/30" : "border-slate-200 bg-white shadow-xs"
+                    isChecked || isSelected ? "border-blue-400 bg-blue-50/30" : "border-slate-200 bg-white shadow-xs"
                   }`}
                 >
                   <div className="flex items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => toggleSelectSupplier(sup.id)}
+                      onClick={(e) => e.stopPropagation()}
+                      className="mt-1 rounded border-slate-300 text-blue-600 focus:ring-blue-500/20 w-4 h-4 shrink-0"
+                    />
                     <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-100 flex items-center justify-center font-bold text-sm shrink-0">
                       {String(sup.name || "S").charAt(0).toUpperCase()}
                     </div>
@@ -759,10 +911,18 @@ const Supplier = () => {
           <div ref={isMobile ? lastElementRef : null} className="h-4 w-full" />
         </div>
 
-        <div onScroll={handleScroll} className="hidden md:block overflow-x-auto overflow-y-auto flex-1 pf-scroll">
+        <div className="hidden md:block overflow-x-auto overflow-y-auto flex-1 pf-scroll">
           <table className="w-full text-left border-collapse relative">
             <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_#e2e8f0]">
               <tr>
+                <th className="px-4 py-4 w-10 text-center">
+                  <input
+                    type="checkbox"
+                    checked={filteredSuppliers.length > 0 && filteredSuppliers.every((sup: any) => selectedSuppliers.has(sup.id))}
+                    onChange={toggleSelectAllSuppliers}
+                    className="rounded border-slate-350 text-blue-600 focus:ring-blue-500/20 cursor-pointer"
+                  />
+                </th>
                 <th className="px-6 py-4 text-[10px] font-semibold text-slate-500 uppercase tracking-wider whitespace-nowrap">ID</th>
                 <th className="px-6 py-4 text-[10px] font-semibold text-slate-500 uppercase tracking-wider whitespace-nowrap min-w-[200px]">Supplier Details</th>
                 {selectedKeys.map(key => (
@@ -776,7 +936,7 @@ const Supplier = () => {
             <tbody className="divide-y divide-slate-200 bg-white">
               {filteredSuppliers.length === 0 ? (
                 <tr>
-                  <td colSpan={selectedKeys.length + 3} className="py-20 text-center text-slate-400 font-medium italic">No suppliers matching your filters.</td>
+                  <td colSpan={selectedKeys.length + 4} className="py-20 text-center text-slate-400 font-medium italic">No suppliers matching your filters.</td>
                 </tr>
               ) : (
                 filteredSuppliers.map((sup: any) => {
@@ -787,6 +947,8 @@ const Supplier = () => {
                       key={sup.id}
                       sup={sup}
                       isSelected={isSelected}
+                      isChecked={selectedSuppliers.has(sup.id)}
+                      onToggleCheck={toggleSelectSupplier}
                       onSelect={(s: any) => setSelectedSupplier(prev => prev?.id === s.id ? null : s)}
                       onEdit={(id: string) => navigate(`/supplier/${id}/edit`)}
                       onView={(id: string) => navigate(`/supplier/${id}`)}
@@ -803,12 +965,17 @@ const Supplier = () => {
         </div>
 
         {/* Footer */}
-        {!loading && filteredSuppliers.length > 0 && (
-          <div className="border-t border-slate-50 px-4 py-2 flex items-center justify-between">
-            <span className="text-[11px] text-slate-400 font-medium">
-              {filteredSuppliers.length} of {Math.max(filteredSuppliers.length, totalCount || filteredSuppliers.length)} suppliers ({hasMore ? "scroll for more" : "all loaded"})
-            </span>
-          </div>
+        {!loading && suppliers.length > 0 && (
+          <PaginationFooter
+            loadedCount={suppliers.length}
+            totalCount={Math.max(suppliers.length, totalCount || suppliers.length)}
+            filteredCount={filteredSuppliers.length}
+            isFilteredNarrowed={filteredSuppliers.length !== suppliers.length}
+            itemLabel="suppliers"
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            onLoadMore={loadMore}
+          />
         )}
       </div>
 
@@ -819,6 +986,16 @@ const Supplier = () => {
         title="Remove Supplier"
         description={`Are you sure you want to remove ${supplierToDelete?.name || 'this supplier'}? This action cannot be undone.`}
         confirmText="Remove Partner"
+        type="danger"
+      />
+
+      <ConfirmDialog
+        isOpen={isBulkDeleteDialogOpen}
+        onClose={() => setIsBulkDeleteDialogOpen(false)}
+        onConfirm={handleBulkDeleteConfirm}
+        title="Delete Selected Suppliers"
+        description={`Are you sure you want to delete all ${selectedSuppliers.size} selected suppliers? This action cannot be undone.`}
+        confirmText={`Delete ${selectedSuppliers.size} Suppliers`}
         type="danger"
       />
 

@@ -131,7 +131,8 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
         return;
       }
 
-      const connectionKey = `${effectiveId}_${shopId || ""}`;
+      const currentEnv = getEnvironmentName();
+      const connectionKey = `${effectiveId}_${shopId || ""}_${currentEnv}`;
       
       // Determine WebSocket URL from environment gateway URL or fallback
       const getWsBaseUrl = () => {
@@ -151,6 +152,7 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
       const token = localStorage.getItem("auth_token") || "";
       const queryParams = new URLSearchParams();
       if (shopId) queryParams.set("shop_id", shopId);
+      queryParams.set("environment", currentEnv);
       if (token) {
         queryParams.set("token", token);
       }
@@ -190,6 +192,15 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
           try {
             const data: NotificationItem = JSON.parse(event.data);
             if (data && (data.title || data.message)) {
+              const activeShopId = localStorage.getItem("shop_id") || shopId;
+              const metaShopId = data?.additional_metadata?.shop_id;
+              if (activeShopId && metaShopId && metaShopId !== activeShopId) {
+                return;
+              }
+              if (filterNotificationsByEnvironment([data]).length === 0) {
+                return;
+              }
+
               // Add to state if not already present
               setNotifications((prev) => {
                 const exists = prev.some((item) => item.id === data.id);
@@ -202,7 +213,13 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
               processNotificationQueue();
 
               // Trigger Dynaura Dynamic Island notification across all pages
-              toast.info(data.title || "Notification", {
+              const toastMethodMap: Record<string, typeof toast.info> = {
+                warning: toast.warning,
+                error: toast.error,
+                success: toast.success,
+              };
+              const showToastByType = toastMethodMap[data.type?.toLowerCase() ?? ""] ?? toast.info;
+              showToastByType(data.title || "Notification", {
                 description: data.message || undefined,
               });
             }

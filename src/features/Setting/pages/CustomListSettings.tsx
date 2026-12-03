@@ -3,6 +3,7 @@ import { Plus, X, Tag, Ruler, Pencil, Check, Search, Loader2 } from "lucide-reac
 import { SHOP_ID, getShopId } from "@/services/endpoints";
 import { utilityApi } from "@/services/api/utility";
 import { useToast } from "@/context/ToastContext";
+import { PaginationFooter } from "@/components/common/PaginationFooter";
 
 interface CustomListSettingsProps {
   type: "categories" | "units";
@@ -77,11 +78,11 @@ export const CustomListSettings: React.FC<CustomListSettingsProps> = ({ type }) 
         const res =
           type === "categories"
             ? await utilityApi.getShopCategories(activeShopId, {
-                limit: "50",
+                limit: "100",
                 offset: String(targetPage),
               })
             : await utilityApi.getShopUnits(activeShopId, {
-                limit: "50",
+                limit: "100",
                 offset: String(targetPage),
               });
 
@@ -95,7 +96,7 @@ export const CustomListSettings: React.FC<CustomListSettingsProps> = ({ type }) 
           }
           return norm;
         });
-        setHasMore(norm.length === 50);
+        setHasMore(norm.length === 100);
         setPage(targetPage);
       } catch {
         if (!append) setItems([]);
@@ -555,17 +556,18 @@ export const CustomListSettings: React.FC<CustomListSettingsProps> = ({ type }) 
         )}
 
         {/* ── Scrollable Pagination Loader at Bottom ── */}
-        {loadingMore && (
-          <div className="py-2.5 text-center text-xs text-slate-500 font-medium flex items-center justify-center gap-2">
-            <Loader2 size={13} className="text-emerald-600 animate-spin" />
-            <span>Loading more {type}...</span>
-          </div>
-        )}
-
-        {!hasMore && items.length > 0 && !search && (
-          <div className="py-3 text-center text-[10px] text-slate-400 font-semibold uppercase tracking-wider border-t border-slate-100 mt-2">
-            All {items.length} {type} loaded
-          </div>
+        {!loading && items.length > 0 && (
+          <PaginationFooter
+            loadedCount={items.length}
+            totalCount={items.length}
+            filteredCount={filteredItems.length}
+            isFilteredNarrowed={filteredItems.length !== items.length}
+            itemLabel={type}
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            onLoadMore={() => fetchData(page + 1, true)}
+            className="mt-2 rounded-b-xl"
+          />
         )}
       </div>
 

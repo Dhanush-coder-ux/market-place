@@ -12,8 +12,10 @@ import GrnHeader from "../components/GrnHeader";
 import Input from "@/components/ui/Input";
 import Loader from "@/components/common/Loader";
 import { useApi } from "@/context/ApiContext";
-import { ENDPOINTS, SHOP_ID } from "@/services/endpoints";
+import { ENDPOINTS, getShopId, SHOP_ID } from "@/services/endpoints";
 import type { PurchaseRecord } from "@/types/api";
+import { useInfiniteScroll } from "@/hooks/useInfiniteScroll";
+import { PaginationFooter, PaginationCountPill } from "@/components/common/PaginationFooter";
 
 type ViewMode = "grid" | "vertical";
 
@@ -231,8 +233,7 @@ const VerticalTable = ({ data, selectedId, onClick }: { data: ReturnType<typeof 
 /* ================= MAIN COMPONENT ================= */
 const GRNCardView = () => {
   const navigate = useNavigate();
-  const { getData, loading, error, clearError } = useApi();
-  const [purchases, setPurchases] = useState<PurchaseRecord[]>([]);
+  const { getData, error, clearError } = useApi();
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<ViewMode>(() => (typeof window !== "undefined" && window.innerWidth < 768 ? "grid" : "vertical"));
   const [selectedGRN, setSelectedGRN] = useState<ReturnType<typeof toGrnShape> | null>(null);
@@ -269,11 +270,44 @@ const GRNCardView = () => {
     navigate(`/po-grn/update?poId=${id}`);
   };
 
-  useEffect(() => {
-    getData(ENDPOINTS.PURCHASES, { view: "PO_VIEW", shop_id: SHOP_ID, limit: "50", offset: "1" }).then((res) => {
-      if (res) setPurchases(Array.isArray(res.data) ? res.data : [res.data]);
+  const fetchPage = useCallback(async (limit: number, offset: number) => {
+    const targetShopId = getShopId() || SHOP_ID;
+    const res = await getData(ENDPOINTS.PURCHASES, {
+      view: "PO_VIEW",
+      shop_id: targetShopId,
+      limit: limit.toString(),
+      offset: offset.toString(),
+      include_meta: "true",
     });
-  }, [refreshKey]);
+    let items: PurchaseRecord[] = [];
+    let total = 0;
+    if (res) {
+      const raw = res.data;
+      items = Array.isArray(raw) ? raw : (raw?.purchases ?? raw?.datas ?? (raw ? [raw] : []));
+      total = raw?.total_count ?? raw?.total ?? 0;
+    }
+    return {
+      items: items.filter(Boolean),
+      hasMore: total > 0 ? items.length === limit && (offset * limit) < total : items.length === limit,
+      total,
+    };
+  }, [getData]);
+
+  const infiniteFilters = useMemo(() => ({ refreshKey }), [refreshKey]);
+
+  const {
+    items: purchases,
+    loading,
+    loadingMore,
+    hasMore,
+    loadMore,
+    totalCount,
+    lastElementRef,
+  } = useInfiniteScroll<PurchaseRecord, typeof infiniteFilters>({
+    fetchPage,
+    filters: infiniteFilters,
+    limit: 100,
+  });
 
   useEffect(() => {
     if (selectedGRN) {
@@ -356,6 +390,16 @@ const GRNCardView = () => {
           </button>
           {search && <span className="self-center text-xs font-medium text-zinc-400 px-3 py-1 bg-zinc-100 rounded-full whitespace-nowrap">{filtered.length} {filtered.length === 1 ? "result" : "results"}</span>}
           <div className="flex-1" />
+          {(!loading || purchases.length > 0) && (
+            <PaginationCountPill
+              loadedCount={purchases.length}
+              totalCount={Math.max(purchases.length, totalCount || purchases.length)}
+              filteredCount={filtered.length}
+              isFilteredNarrowed={filtered.length !== purchases.length}
+              itemLabel="POs"
+              icon={<FileText size={13} className="text-slate-500 shrink-0" />}
+            />
+          )}
           <div className="inline-flex items-center bg-zinc-100 rounded-lg p-0.5 gap-0.5">
             {([["grid", LayoutGrid], ["vertical", List]] as const).map(([mode, Icon]) => (
               <button key={mode} onClick={() => setViewMode(mode as ViewMode)} className={`flex items-center justify-center w-8 h-8 rounded-md transition-all ${viewMode === mode ? "bg-white shadow-sm text-blue-600 border border-zinc-200" : "text-zinc-400 hover:text-zinc-600"}`}>
@@ -373,22 +417,48 @@ const GRNCardView = () => {
             <p className="text-sm font-medium text-zinc-600">No GRN records found</p>
           </div>
         ) : viewMode === "grid" ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-            {filtered.map((row) => (
-              <GridCard
-                key={row.id}
-                row={row}
-                selected={selectedGRN?.id === row.id}
-                onClick={() => setSelectedGRN(prev => prev?.id === row.id ? null : row)}
-              />
-            ))}
+          <div className="bg-white border border-zinc-200 rounded-lg overflow-hidden shadow-sm">
+            <div className="p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+              {filtered.map((row) => (
+                <GridCard
+                  key={row.id}
+                  row={row}
+                  selected={selectedGRN?.id === row.id}
+                  onClick={() => setSelectedGRN(prev => prev?.id === row.id ? null : row)}
+                />
+              ))}
+            </div>
+            <div ref={lastElementRef} className="h-4 w-full" />
+            <PaginationFooter
+              loadedCount={purchases.length}
+              totalCount={Math.max(purchases.length, totalCount || purchases.length)}
+              filteredCount={filtered.length}
+              isFilteredNarrowed={filtered.length !== purchases.length}
+              itemLabel="POs"
+              hasMore={hasMore}
+              loadingMore={loadingMore}
+              onLoadMore={loadMore}
+            />
           </div>
         ) : (
-          <VerticalTable
-            data={filtered}
-            selectedId={selectedGRN?.id || null}
-            onClick={(row) => setSelectedGRN(prev => prev?.id === row.id ? null : row)}
-          />
+          <div className="bg-white border border-zinc-200 rounded-lg overflow-hidden shadow-sm">
+            <VerticalTable
+              data={filtered}
+              selectedId={selectedGRN?.id || null}
+              onClick={(row) => setSelectedGRN(prev => prev?.id === row.id ? null : row)}
+            />
+            <div ref={lastElementRef} className="h-4 w-full" />
+            <PaginationFooter
+              loadedCount={purchases.length}
+              totalCount={Math.max(purchases.length, totalCount || purchases.length)}
+              filteredCount={filtered.length}
+              isFilteredNarrowed={filtered.length !== purchases.length}
+              itemLabel="POs"
+              hasMore={hasMore}
+              loadingMore={loadingMore}
+              onLoadMore={loadMore}
+            />
+          </div>
         )}
       </div>
 

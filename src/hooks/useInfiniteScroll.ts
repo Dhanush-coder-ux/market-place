@@ -6,14 +6,49 @@ interface UseInfiniteScrollProps<T, F> {
   limit?: number;
 }
 
+function getItemKey(item: unknown): string | null {
+  if (!item || typeof item !== "object") return null;
+  const record = item as Record<string, unknown>;
+  const raw = record.id ?? record._id;
+  if (raw === undefined || raw === null || raw === "") return null;
+  return String(raw);
+}
+
+function deduplicateItems<T>(incoming: T[], existing: T[] = []): T[] {
+  const seen = new Set<string>();
+  for (const item of existing) {
+    const key = getItemKey(item);
+    if (key !== null) seen.add(key);
+  }
+  const unique: T[] = [];
+  for (const item of incoming) {
+    const key = getItemKey(item);
+    if (key === null) {
+      unique.push(item);
+    } else if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(item);
+    }
+  }
+  return unique;
+}
+
 export function useInfiniteScroll<T, F>({ fetchPage, filters, limit = 50 }: UseInfiniteScrollProps<T, F>) {
   const [items, setItems] = useState<T[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
-  const [offset, setOffset] = useState(1);
   const [totalCount, setTotalCount] = useState<number>(0);
   const [stats, setStats] = useState<any>(null);
+
+  // Synchronous refs prevent concurrent loadMore() triggers and stale filter responses.
+  const requestIdRef = useRef(0);
+  const isLoadingInitialRef = useRef(false);
+  const isLoadingMoreRef = useRef(false);
+  const hasMoreRef = useRef(true);
+  const offsetRef = useRef(1);
+  const totalCountRef = useRef(0);
+  const itemsRef = useRef<T[]>([]);
 
   const fetchPageRef = useRef(fetchPage);
   useEffect(() => {
@@ -28,48 +63,106 @@ export function useInfiniteScroll<T, F>({ fetchPage, filters, limit = 50 }: UseI
   }, [filters]);
 
   const loadInitial = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+    isLoadingInitialRef.current = true;
+    isLoadingMoreRef.current = false;
+    offsetRef.current = 1;
+    hasMoreRef.current = true;
+
     setLoading(true);
-    setOffset(1);
-    
+    setLoadingMore(false);
+
     try {
       const res = await fetchPageRef.current(limit, 1, filtersRef.current);
-      setItems(res.items || []);
-      setHasMore(res.hasMore);
-      if (res.total !== undefined) setTotalCount(res.total);
-      if (res.stats !== undefined) setStats(res.stats);
+      if (reqId !== requestIdRef.current) return;
+
+      const uniqueItems = deduplicateItems(res.items || []);
+      const nextTotal = res.total;
+      const nextHasMore = Boolean(
+        res.hasMore &&
+        (nextTotal === undefined || nextTotal === 0 || uniqueItems.length < nextTotal)
+      );
+
+      itemsRef.current = uniqueItems;
+      setItems(uniqueItems);
+      hasMoreRef.current = nextHasMore;
+      setHasMore(nextHasMore);
+
+      const resolvedTotal = nextTotal ?? 0;
+      totalCountRef.current = resolvedTotal;
+      setTotalCount(resolvedTotal);
+
+      setStats(res.stats !== undefined ? res.stats : null);
     } catch (e) {
+      if (reqId !== requestIdRef.current) return;
       console.error("Infinite scroll initial load error:", e);
+      itemsRef.current = [];
       setItems([]);
+      hasMoreRef.current = false;
       setHasMore(false);
     } finally {
-      setLoading(false);
+      if (reqId === requestIdRef.current) {
+        isLoadingInitialRef.current = false;
+        setLoading(false);
+      }
     }
   }, [limit]);
 
   const loadMore = useCallback(async () => {
-    if (loading || loadingMore || !hasMore) return;
-    
+    if (isLoadingInitialRef.current || isLoadingMoreRef.current || !hasMoreRef.current) return;
+
+    isLoadingMoreRef.current = true;
     setLoadingMore(true);
-    const nextOffset = offset + 1;
-    
+
+    const reqId = requestIdRef.current;
+    const nextOffset = offsetRef.current + 1;
+
     try {
       const res = await fetchPageRef.current(limit, nextOffset, filtersRef.current);
-      if (res.items && res.items.length > 0) {
-        setItems(prev => [...prev, ...res.items]);
-        setOffset(nextOffset);
-        setHasMore(res.hasMore);
-      } else {
-        setHasMore(false);
+      if (reqId !== requestIdRef.current) return;
+
+      const incoming = res.items || [];
+      const resolvedTotal = res.total !== undefined && res.total > 0 ? res.total : totalCountRef.current;
+      if (res.total !== undefined && res.total > 0) {
+        totalCountRef.current = res.total;
+        setTotalCount(res.total);
       }
-      if (res.total !== undefined) setTotalCount(res.total);
-      if (res.stats !== undefined) setStats(res.stats);
+      if (res.stats !== undefined && res.stats !== null) {
+        setStats(res.stats);
+      }
+
+      const newUniqueItems = deduplicateItems(incoming, itemsRef.current);
+      const nextItems = newUniqueItems.length > 0 ? [...itemsRef.current, ...newUniqueItems] : itemsRef.current;
+      const nextLength = nextItems.length;
+
+      if (newUniqueItems.length > 0) {
+        itemsRef.current = nextItems;
+        setItems(nextItems);
+        offsetRef.current = nextOffset;
+      }
+
+      const reachedEnd =
+        incoming.length === 0 ||
+        incoming.length < limit ||
+        newUniqueItems.length === 0 ||
+        (resolvedTotal > 0 && nextLength >= resolvedTotal) ||
+        !res.hasMore;
+
+      const nextHasMore = !reachedEnd;
+      hasMoreRef.current = nextHasMore;
+      setHasMore(nextHasMore);
     } catch (e) {
+      if (reqId !== requestIdRef.current) return;
       console.error("Infinite scroll load more error:", e);
+      hasMoreRef.current = false;
       setHasMore(false); // Stop trying if error
     } finally {
-      setLoadingMore(false);
+      if (reqId === requestIdRef.current) {
+        isLoadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
     }
-  }, [limit, offset, loading, loadingMore, hasMore]);
+  }, [limit]);
 
   // When filters or limit change, reload from page 1
   useEffect(() => {
@@ -90,12 +183,12 @@ export function useInfiniteScroll<T, F>({ fetchPage, filters, limit = 50 }: UseI
       scrollCleanupRef.current = null;
     }
 
-    if (!node || loading || loadingMore || !hasMore) return;
+    if (!node || isLoadingInitialRef.current || isLoadingMoreRef.current || !hasMoreRef.current) return;
 
     const scrollContainer = node.closest('.overflow-y-auto, [class*="overflow-y"]') as HTMLElement | null;
 
     observerRef.current = new IntersectionObserver(entries => {
-      if (entries[0].isIntersecting && hasMore && !loading && !loadingMore) {
+      if (entries[0].isIntersecting && hasMoreRef.current && !isLoadingInitialRef.current && !isLoadingMoreRef.current) {
         loadMore();
       }
     }, {
@@ -106,7 +199,7 @@ export function useInfiniteScroll<T, F>({ fetchPage, filters, limit = 50 }: UseI
     observerRef.current.observe(node);
 
     const handleScroll = () => {
-      if (loading || loadingMore || !hasMore) return;
+      if (isLoadingInitialRef.current || isLoadingMoreRef.current || !hasMoreRef.current) return;
       if (scrollContainer) {
         const { scrollTop, scrollHeight, clientHeight } = scrollContainer;
         if (scrollHeight - scrollTop - clientHeight < 350) {

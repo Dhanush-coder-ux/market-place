@@ -292,6 +292,8 @@ const MainLayoutContent = () => {
     "/employee/all",
     "/inventory",
     "/stock-movement",
+    "/customers",
+    "/customers/all",
     "/customers-Summary",
     "/product",
     "/product/all",

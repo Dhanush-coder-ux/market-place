@@ -4,7 +4,7 @@ import { useNavigate, useLocation } from "react-router-dom";
 import {
   Search, X,
   RotateCcw, Receipt,
-  ChevronRight, Filter, Eye, Printer, FileText
+  ChevronRight, Filter, Eye, Printer, FileText, Trash2
 } from "lucide-react";
 import SkeletonLoader from "@/components/common/SkeletonLoader";
 import {
@@ -13,7 +13,9 @@ import {
 } from "lucide-react";
 import { useApi } from "@/context/ApiContext";
 import { useHeader } from "@/context/HeaderContext";
-import { ENDPOINTS, SHOP_ID } from "@/services/endpoints";
+import { useToast } from "@/context/ToastContext";
+import { ENDPOINTS, getShopId, SHOP_ID } from "@/services/endpoints";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { OrderResponse } from "@/features/order/types";
 import { ReturnModal } from "../components/ReturnOrderFlow";
 import { StatCard } from "@/components/common/StatsCard";
@@ -26,6 +28,7 @@ import { ReprintReceiptModal } from "../components/ReprintReceiptModal";
 import { SaleInvoiceModal } from "../components/SaleInvoiceModal";
 import { SalesExportModal } from "../components/SalesExportModal";
 import { BiLogoWhatsapp } from "react-icons/bi";
+import { PaginationFooter, PaginationCountPill } from "@/components/common/PaginationFooter";
 
 /* ═══════════════════════════════════════════════════════════════
    TYPES
@@ -165,6 +168,7 @@ const SalesListPage: React.FC = () => {
   const location = useLocation();
   const isCleanMode = new URLSearchParams(location.search).get("mode") === "clean";
   const { setActions, setBottomActions } = useHeader();
+  const { showToast } = useToast();
 
   const handleOpenNewTab = () => {
     window.open(`${window.location.pathname}?mode=clean`, "_blank", "noopener,noreferrer");
@@ -233,6 +237,57 @@ const SalesListPage: React.FC = () => {
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [activeKpi, setActiveKpi] = useState("Total Orders");
   const [selectedSale, setSelectedSale] = useState<SaleRecord | null>(null);
+  const [selectedSales, setSelectedSales] = useState<Set<string>>(new Set());
+  const [showBulkDeleteDialog, setShowBulkDeleteDialog] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  const toggleSelectSale = useCallback((id: string) => {
+    setSelectedSales(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const handleBulkDelete = useCallback(() => {
+    if (selectedSales.size === 0) return;
+    setShowBulkDeleteDialog(true);
+  }, [selectedSales.size]);
+
+  const performBulkDelete = useCallback(async () => {
+    if (selectedSales.size === 0) return;
+    const ids = Array.from(selectedSales);
+    const shopId = getShopId() || SHOP_ID;
+    setBulkDeleting(true);
+    try {
+      const res: any = await api.postData(`${ENDPOINTS.ORDERS}/${shopId}/bulk-delete`, { ids });
+      if (!res) {
+        showToast(api.getLastError() || "Failed to delete selected sales.", "error");
+        return;
+      }
+      const resData = res?.data || res;
+      const deletedCount = resData?.deleted_count ?? ids.length;
+      const failedCount = resData?.failed_count ?? 0;
+      const total = resData?.total ?? ids.length;
+
+      if (failedCount === 0) {
+        showToast(`Successfully deleted ${deletedCount} sale${deletedCount === 1 ? "" : "s"}.`, "success");
+      } else if (deletedCount > 0) {
+        showToast(`Deleted ${deletedCount} of ${total} sales. ${failedCount} could not be deleted.`, "warning");
+      } else {
+        showToast(`Could not delete selected sales (${failedCount} failed).`, "error");
+      }
+
+      setShowBulkDeleteDialog(false);
+      setSelectedSales(new Set());
+      setSelectedSale(prev => (prev && ids.includes(prev.id) ? null : prev));
+      window.dispatchEvent(new CustomEvent('clear-api-cache'));
+      setRefreshKey(prev => prev + 1);
+    } finally {
+      setBulkDeleting(false);
+    }
+  }, [selectedSales, api, showToast]);
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search), 300);
     return () => clearTimeout(timer);
@@ -315,7 +370,39 @@ const SalesListPage: React.FC = () => {
   const openReturn = React.useCallback((sale: SaleRecord) => { setTimeout(() => setReturnSale(sale), 50); }, []);
 
   useEffect(() => {
-    if (selectedSale) {
+    if (selectedSales.size >= 1) {
+      setBottomActions(
+        <div className="flex flex-wrap items-center justify-between gap-2 w-full animate-in fade-in slide-in-from-right-4 duration-300">
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            <div className="w-7 h-7 rounded-md bg-blue-500 text-white flex items-center justify-center text-[10px] font-black shrink-0">
+              <Receipt size={14} />
+            </div>
+            <div>
+              <p className="text-[12px] font-bold text-slate-800 leading-tight">
+                Selected {selectedSales.size} Sale{selectedSales.size === 1 ? "" : "s"}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedSales(new Set())}
+              className="h-8 px-3 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 font-semibold text-[11px] transition-colors"
+            >
+              Deselect
+            </button>
+            <button
+              type="button"
+              onClick={handleBulkDelete}
+              className="h-8 px-3 rounded-md border border-red-600 bg-red-600 hover:bg-red-700 text-white font-bold text-[11px] transition-colors flex items-center gap-1.5"
+            >
+              <Trash2 size={13} />
+              Delete All
+            </button>
+          </div>
+        </div>
+      );
+    } else if (selectedSale) {
       const isFullyReturned = (selectedSale.origin === "Sales Return") ||
         (Array.isArray(selectedSale.items) && selectedSale.items.length > 0 && selectedSale.items.every((it: any) => Number(it.returned_quantity || 0) >= Number(it.quantity || 1)));
       const returnable = (selectedSale.status === "Completed" || selectedSale.status === "Delivered") && !isFullyReturned;
@@ -404,7 +491,8 @@ const SalesListPage: React.FC = () => {
     } else {
       setBottomActions(null);
     }
-  }, [selectedSale, setBottomActions, openDetail, openReturn, customerMap, handleSendWhatsApp]);
+    return () => setBottomActions(null);
+  }, [selectedSales, selectedSale, setBottomActions, openDetail, openReturn, customerMap, handleSendWhatsApp, handleBulkDelete]);
 
   /* Handle return trigger coming back from SaleDetailPage */
   useEffect(() => {
@@ -416,7 +504,8 @@ const SalesListPage: React.FC = () => {
   const closeReturn = () => setReturnSale(null);
 
   const fetchPage = React.useCallback(async (limit: number, offset: number, filters: any) => {
-    const params: any = { limit: limit.toString(), offset: offset.toString(), online_delivered_only: true };
+    const targetShopId = getShopId() || SHOP_ID;
+    const params: any = { limit: limit.toString(), offset: offset.toString(), online_delivered_only: true, include_meta: true };
     if (filters.search) params.q = filters.search;
 
     if (filters.activeKpi === "Online Sales") params.exclude_offline = true;
@@ -436,7 +525,7 @@ const SalesListPage: React.FC = () => {
     if (filters.fromDate) params.from_date = filters.fromDate;
     if (filters.toDate) params.to_date = filters.toDate;
 
-    const res = await api.getData(`${ENDPOINTS.ORDERS}/${SHOP_ID}`, params);
+    const res = await api.getData(`${ENDPOINTS.ORDERS}/${targetShopId}`, params);
 
     let fetchedStats = null;
     if (res?.data?.overall_datas) {
@@ -640,11 +729,13 @@ const SalesListPage: React.FC = () => {
       })();
     }
 
+    const total = res?.data?.total_count ?? res?.data?.total ?? 0;
+
     return {
       items: normalized,
-      hasMore: dataList.length === limit,
+      hasMore: total > 0 ? dataList.length === limit && (offset * limit) < total : dataList.length === limit,
       stats: fetchedStats,
-      total: res?.data?.total_count || normalized.length
+      total
     };
   }, [api.getData, customerMap]);
 
@@ -761,15 +852,8 @@ const SalesListPage: React.FC = () => {
   const { items, loading, loadingMore, hasMore, loadMore, totalCount, lastElementRef, reload } = useInfiniteScroll({
     fetchPage,
     filters,
-    limit: 50
+    limit: 100
   });
-
-  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
-    if (scrollHeight - scrollTop - clientHeight < 350 && hasMore && !loading && !loadingMore) {
-      loadMore();
-    }
-  };
 
   useEffect(() => {
     const handleDoRefresh = () => {
@@ -920,6 +1004,19 @@ const SalesListPage: React.FC = () => {
             <span className="sm:hidden">Return</span>
           </GradientButton>
         </div>
+
+        {(!loading || items.length > 0) && (
+          <div className="ml-auto shrink-0">
+            <PaginationCountPill
+              loadedCount={items.length}
+              totalCount={Math.max(items.length, totalCount || items.length)}
+              filteredCount={filtered.length}
+              isFilteredNarrowed={filtered.length !== items.length}
+              itemLabel="sales"
+              icon={<Receipt size={13} className="text-slate-500 shrink-0" />}
+            />
+          </div>
+        )}
       </div>
 
       <RightSidebarFilter
@@ -1020,10 +1117,29 @@ const SalesListPage: React.FC = () => {
 
       {/* ── Table Card ── */}
       <div className="bg-white rounded-lg shadow-sm border border-slate-100 min-w-0 overflow-hidden flex flex-col flex-1 min-h-0 mt-2">
-        <div onScroll={handleScroll} className="overflow-auto flex-1 scrollbar-thin scrollbar-thumb-slate-100">
+        <div className="overflow-auto flex-1 scrollbar-thin scrollbar-thumb-slate-100">
 
           {/* ── Mobile Order Cards (< md) ── */}
           <div className="block md:hidden divide-y divide-slate-100">
+            {filtered.length > 0 && (
+              <div className="flex items-center justify-between px-3.5 py-2 bg-slate-50/70">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={filtered.length > 0 && filtered.every((s: any) => selectedSales.has(s.id))}
+                    onChange={() => {
+                      const allSelected = filtered.length > 0 && filtered.every((s: any) => selectedSales.has(s.id));
+                      setSelectedSales(allSelected ? new Set() : new Set(filtered.map((s: any) => s.id)));
+                    }}
+                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500/20 cursor-pointer w-4 h-4"
+                  />
+                  <span>Select All ({filtered.length})</span>
+                </label>
+                {selectedSales.size > 0 && (
+                  <span className="text-[11px] font-bold text-blue-600">{selectedSales.size} selected</span>
+                )}
+              </div>
+            )}
             {filtered.length === 0 ? (
               <div className="p-8 text-center">
                 <Receipt size={32} className="text-slate-200 mx-auto mb-2" />
@@ -1031,7 +1147,7 @@ const SalesListPage: React.FC = () => {
                 <p className="text-xs text-slate-400">Try adjusting your filters</p>
               </div>
             ) : (
-              filtered.map((sale, index) => {
+              filtered.map((sale) => {
                 const dateStr = fmtDate(sale.created_at || (sale as any).date);
                 const timeStr = fmtTime(sale.created_at || (sale as any).date);
                 const rowCustomer = extractSaleCustomerInfo(sale, customerMap);
@@ -1046,7 +1162,8 @@ const SalesListPage: React.FC = () => {
                 );
                 const canDownloadInvoice = isInvoiceOrder && !rowCustomer.isWalkIn;
                 const canSendWhatsApp = isInvoiceOrder && !rowCustomer.isWalkIn && Boolean(rowCustomer.phone);
-                const isSelected = selectedSale?.id === sale.id;
+                const isChecked = selectedSales.has(sale.id);
+                const isSelected = isChecked || selectedSale?.id === sale.id;
                 const returnable = (sale.status === "Completed" || sale.status === "Delivered") && sale.origin !== "Offline Return" && sale.origin !== "Sales Return";
 
                 const refundedCount = (sale.items || []).filter((i: any) => i.status === "REFUNDED").length;
@@ -1076,11 +1193,17 @@ const SalesListPage: React.FC = () => {
                 return (
                   <div
                     key={sale.id}
-                    ref={index === filtered.length - 1 ? lastElementRef : null}
                     onClick={() => setSelectedSale(prev => prev?.id === sale.id ? null : sale)}
                     className={`p-3.5 transition-colors cursor-pointer ${isSelected ? "bg-blue-50/80 border-l-3 border-l-blue-600" : "hover:bg-slate-50/80"}`}
                   >
                     <div className="flex items-start justify-between gap-2">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleSelectSale(sale.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500/20 cursor-pointer w-4 h-4 shrink-0"
+                      />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-mono text-xs font-bold text-slate-800">{sale.ui_id}</span>
@@ -1195,6 +1318,17 @@ const SalesListPage: React.FC = () => {
           <table className="w-full border-collapse table-fixed relative min-w-[920px] hidden md:table">
             <thead className="sticky top-0 z-10 bg-white shadow-[0_1px_0_0_#e2e8f0]">
               <tr>
+                <th className="w-10 px-3 py-3 text-center">
+                  <input
+                    type="checkbox"
+                    checked={filtered.length > 0 && filtered.every((s: any) => selectedSales.has(s.id))}
+                    onChange={() => {
+                      const allSelected = filtered.length > 0 && filtered.every((s: any) => selectedSales.has(s.id));
+                      setSelectedSales(allSelected ? new Set() : new Set(filtered.map((s: any) => s.id)));
+                    }}
+                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500/20 cursor-pointer"
+                  />
+                </th>
                 <th className="w-[110px] px-4 py-3 text-[10px] font-semibold tracking-wider text-slate-500 uppercase text-left">Order ID</th>
                 <th className="w-[140px] px-4 py-3 text-[10px] font-semibold tracking-wider text-slate-500 uppercase text-left">Customer</th>
                 <th className="w-[90px] px-4 py-3 text-[10px] font-semibold tracking-wider text-slate-500 uppercase text-left">Origin</th>
@@ -1209,13 +1343,13 @@ const SalesListPage: React.FC = () => {
             <tbody className="divide-y divide-slate-200 bg-white">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-12 text-center">
+                  <td colSpan={10} className="p-12 text-center">
                     <Receipt size={32} className="text-slate-200 mx-auto mb-2" />
                     <p className="text-sm font-bold text-slate-600 mb-1">No sales found</p>
                     <p className="text-xs text-slate-400">Try adjusting your filters</p>
                   </td>
                 </tr>
-              ) : filtered.map((sale, index) => {
+              ) : filtered.map((sale) => {
                 const oCfg = ORIGIN_CFG[sale.origin as OriginType] || ORIGIN_CFG["Offline"];
 
                 const dateStr = fmtDate(sale.created_at || (sale as any).date);
@@ -1262,15 +1396,24 @@ const SalesListPage: React.FC = () => {
                 const canDownloadInvoice = isInvoiceOrder && !rowCustomer.isWalkIn;
                 const canSendWhatsApp = isInvoiceOrder && !rowCustomer.isWalkIn && Boolean(rowCustomer.phone);
 
-                const isSelected = selectedSale?.id === sale.id;
+                const isChecked = selectedSales.has(sale.id);
+                const isSelected = isChecked || selectedSale?.id === sale.id;
 
                 return (
                   <tr
-                    ref={index === filtered.length - 1 ? lastElementRef : null}
                     key={sale.id}
                     className={`group transition-colors cursor-pointer ${isSelected ? "bg-blue-50 border-l-2 border-l-blue-500" : "hover:bg-slate-50/60"}`}
                     onClick={() => setSelectedSale(prev => prev?.id === sale.id ? null : sale)}
                   >
+                    <td className="px-3 py-4 border-b border-slate-50 text-center" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleSelectSale(sale.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500/20 cursor-pointer"
+                      />
+                    </td>
                     <td className="px-4 py-4 border-b border-slate-50">
                       <div>
                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -1435,23 +1578,23 @@ const SalesListPage: React.FC = () => {
 
         {loadingMore && <div className="py-4 text-center text-xs text-slate-500">Loading more...</div>}
         {/* Table footer */}
-        {filtered.length > 0 && (
-          <div className="p-3 px-4 border-t border-slate-100 flex items-center justify-between bg-slate-50/30">
-            <p className="text-xs text-slate-400">
-              <span className="font-semibold text-slate-600">{filtered.length}</span>
-              {totalCount > 0 && (
-                <>
-                  {' '}of{' '}
-                  <span className="font-semibold text-slate-600">{Math.max(filtered.length, totalCount || filtered.length)}</span>
-                </>
-              )}
-              {' '}records ({hasMore ? "scroll for more" : "all loaded"})
-            </p>
-            <span className="text-xs text-slate-500 font-medium">
-              Filtered revenue:{' '}
-              <span className="font-mono font-bold text-slate-900">{fmt(filteredRevenue)}</span>
-            </span>
-          </div>
+        {!loading && items.length > 0 && (
+          <PaginationFooter
+            loadedCount={items.length}
+            totalCount={Math.max(items.length, totalCount || items.length)}
+            filteredCount={filtered.length}
+            isFilteredNarrowed={filtered.length !== items.length}
+            itemLabel="sales"
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            onLoadMore={loadMore}
+            extraRight={
+              <span className="text-xs text-slate-500 font-medium mr-2">
+                Filtered revenue:{" "}
+                <span className="font-mono font-bold text-slate-900">{fmt(filteredRevenue)}</span>
+              </span>
+            }
+          />
         )}
       </div>
 
@@ -1507,6 +1650,17 @@ const SalesListPage: React.FC = () => {
           activeKpi: activeKpi !== "Total Orders" ? activeKpi : undefined,
         }}
         apiGetData={api.getData}
+      />
+
+      <ConfirmDialog
+        isOpen={showBulkDeleteDialog}
+        onClose={() => !bulkDeleting && setShowBulkDeleteDialog(false)}
+        onConfirm={performBulkDelete}
+        title="Delete Selected Sales"
+        description={`Are you sure you want to delete ${selectedSales.size} selected sale${selectedSales.size === 1 ? "" : "s"}? This action cannot be undone.`}
+        confirmText={`Delete ${selectedSales.size} Sale${selectedSales.size === 1 ? "" : "s"}`}
+        loading={bulkDeleting}
+        type="danger"
       />
     </div>
   );

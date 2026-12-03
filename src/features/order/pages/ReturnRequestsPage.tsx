@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   RotateCcw, Clock, CheckCircle2, XCircle, RefreshCw,
-  Copy, Check, X, AlertCircle, ChevronLeft, ChevronRight, Eye,
+  Copy, Check, X, AlertCircle, Eye,
   Inbox, Phone, User, Calendar, LayoutGrid, List,
   ExternalLink, IndianRupee, ListFilter, AlertTriangle, Loader2
 } from "lucide-react";
@@ -21,6 +21,8 @@ import { parseOrderForDetail } from "../utils/orderDetailParser";
 import SkeletonLoader from "@/components/common/SkeletonLoader";
 import { StatCard } from "@/components/common/StatsCard";
 import { SearchBar } from "@/components/ui";
+import { useInfiniteScroll } from "@/hooks/useInfiniteScroll";
+import { PaginationFooter, PaginationCountPill } from "@/components/common/PaginationFooter";
 
 export const ReturnRequestsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -30,8 +32,6 @@ export const ReturnRequestsPage: React.FC = () => {
   const currentShopId = rawId && rawId !== "string" ? rawId : "";
 
   // Data states
-  const [requests, setRequests] = useState<ReturnRequestRecord[]>([]);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -44,10 +44,6 @@ export const ReturnRequestsPage: React.FC = () => {
 
   // View mode (List table vs Grid cards)
   const [viewMode, setViewMode] = useState<"list" | "grid">(() => (typeof window !== "undefined" && window.innerWidth < 768 ? "grid" : "list"));
-
-  // Pagination
-  const [currentPage, setCurrentPage] = useState(1);
-  const pageSize = viewMode === "list" ? 10 : 9;
 
   // Selected return request for Detail Drawer
   const [selectedRequest, setSelectedRequest] = useState<ReturnRequestRecord | null>(null);
@@ -93,42 +89,57 @@ export const ReturnRequestsPage: React.FC = () => {
       .catch(() => {});
   }, [currentShopId]);
 
-  // Fetch return requests from backend
-  useEffect(() => {
-    if (!currentShopId) {
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-
-    orderApi.getReturnRequests(currentShopId, {
-      status: "ALL",
-      limit: 100,
-      offset: 1,
-    })
-      .then((res: any) => {
-        let list: ReturnRequestRecord[] = [];
-        if (Array.isArray(res?.data)) {
-          list = res.data;
-        } else if (Array.isArray(res?.data?.datas)) {
-          list = res.data.datas;
-        } else if (Array.isArray(res?.data?.items)) {
-          list = res.data.items;
-        } else if (Array.isArray(res)) {
-          list = res;
-        }
-        setRequests(list);
-      })
-      .catch((err: any) => {
-        console.error("Failed to fetch return requests:", err);
-        setError(err?.message || "Failed to load return requests from server.");
-      })
-      .finally(() => {
-        setLoading(false);
+  // Fetch return requests from backend with 100-per-page infinite scroll
+  const fetchPage = useCallback(async (limit: number, offset: number, filters: any) => {
+    if (!filters.shopId) return { items: [], hasMore: false, total: 0 };
+    try {
+      setError(null);
+      const res: any = await orderApi.getReturnRequests(filters.shopId, {
+        status: filters.statusFilter || "ALL",
+        limit,
+        offset,
+        include_meta: true,
       });
-  }, [currentShopId, refreshKey]);
+      let list: ReturnRequestRecord[] = [];
+      let total = 0;
+      if (Array.isArray(res?.data)) {
+        list = res.data;
+      } else if (res?.data && typeof res.data === "object") {
+        list = res.data.requests ?? res.data.datas ?? res.data.items ?? [];
+        total = res.data.total_count ?? res.data.total ?? 0;
+      } else if (Array.isArray(res)) {
+        list = res;
+      }
+      return {
+        items: list,
+        hasMore: total > 0 ? list.length === limit && (offset * limit) < total : list.length === limit,
+        total,
+      };
+    } catch (err: any) {
+      setError(err?.message || "Failed to load return requests from server.");
+      throw err;
+    }
+  }, []);
+
+  const returnFilters = useMemo(() => ({
+    shopId: currentShopId,
+    statusFilter,
+    refreshKey,
+  }), [currentShopId, statusFilter, refreshKey]);
+
+  const {
+    items: requests,
+    loading,
+    loadingMore,
+    hasMore,
+    loadMore,
+    totalCount,
+    lastElementRef,
+  } = useInfiniteScroll<ReturnRequestRecord, typeof returnFilters>({
+    fetchPage,
+    filters: returnFilters,
+    limit: 100,
+  });
 
   // Compute Summary KPI Counts & Values
   const summaryCounts = useMemo(() => {
@@ -189,17 +200,7 @@ export const ReturnRequestsPage: React.FC = () => {
     });
   }, [requests, statusFilter, searchTerm, dateRange]);
 
-  // Pagination calculation
-  const totalPages = Math.max(1, Math.ceil(filteredRequests.length / pageSize));
-  const paginatedRequests = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return filteredRequests.slice(start, start + pageSize);
-  }, [filteredRequests, currentPage, pageSize]);
-
-  // Reset to page 1 on filter, search, or view mode change
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [statusFilter, searchTerm, dateRange, viewMode]);
+  const paginatedRequests = filteredRequests;
 
   const handleCopyId = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -275,14 +276,6 @@ export const ReturnRequestsPage: React.FC = () => {
         admin_notes: notes,
       });
 
-      setRequests((prev) =>
-        prev.map((r) =>
-          r.id === acceptModalReq.id
-            ? { ...r, status: "ACCEPTED", admin_notes: notes }
-            : r
-        )
-      );
-
       showToast(
         "Return request accepted! Please go to Sales to execute the return for this product.",
         "warning"
@@ -323,13 +316,6 @@ export const ReturnRequestsPage: React.FC = () => {
         status: "REJECTED",
         admin_notes: rejectReason.trim(),
       });
-      setRequests((prev) =>
-        prev.map((r) =>
-          r.id === rejectModalReq.id
-            ? { ...r, status: "REJECTED", admin_notes: rejectReason.trim() }
-            : r
-        )
-      );
       setRejectModalReq(null);
       handleRefresh();
     } catch (err: any) {
@@ -553,6 +539,17 @@ export const ReturnRequestsPage: React.FC = () => {
             size="sm"
             className="flex-1 min-w-0 sm:w-72 sm:flex-initial"
           />
+
+          {(!loading || requests.length > 0) && (
+            <PaginationCountPill
+              loadedCount={requests.length}
+              totalCount={Math.max(requests.length, totalCount || requests.length)}
+              filteredCount={filteredRequests.length}
+              isFilteredNarrowed={filteredRequests.length !== requests.length}
+              itemLabel="return requests"
+              icon={<RotateCcw size={13} className="text-slate-500 shrink-0" />}
+            />
+          )}
 
           {/* List / Grid Toggle */}
           <div className="flex items-center bg-white border border-slate-200 rounded-lg p-1 shadow-xs shrink-0">
@@ -786,42 +783,17 @@ export const ReturnRequestsPage: React.FC = () => {
             </div>
 
             {/* Pagination inside table container */}
-            <div className="p-4 border-t border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 font-medium">
-              <span>
-                Showing{" "}
-                <b>
-                  {Math.min(filteredRequests.length, (currentPage - 1) * pageSize + 1)}–
-                  {Math.min(filteredRequests.length, currentPage * pageSize)}
-                </b>{" "}
-                of <b>{filteredRequests.length}</b> return requests
-              </span>
-
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={currentPage <= 1}
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none transition-colors"
-                  title="Previous page"
-                >
-                  <ChevronLeft size={14} />
-                </button>
-
-                <span className="px-2 text-slate-700 font-bold">
-                  {currentPage} / {totalPages}
-                </span>
-
-                <button
-                  type="button"
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none transition-colors"
-                  title="Next page"
-                >
-                  <ChevronRight size={14} />
-                </button>
-              </div>
-            </div>
+            <div ref={lastElementRef} className="h-4 w-full" />
+            <PaginationFooter
+              loadedCount={requests.length}
+              totalCount={Math.max(requests.length, totalCount || requests.length)}
+              filteredCount={filteredRequests.length}
+              isFilteredNarrowed={filteredRequests.length !== requests.length}
+              itemLabel="return requests"
+              hasMore={hasMore}
+              loadingMore={loadingMore}
+              onLoadMore={loadMore}
+            />
           </div>
         ) : (
           /* ── Grid Card View (matching Order.tsx grid style) ── */
@@ -843,41 +815,19 @@ export const ReturnRequestsPage: React.FC = () => {
                 />
               ))}
             </div>
-
-            {/* Grid Pagination */}
-            <div className="p-4 bg-white rounded-xl border border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 font-medium">
-              <span>
-                Showing{" "}
-                <b>
-                  {Math.min(filteredRequests.length, (currentPage - 1) * pageSize + 1)}–
-                  {Math.min(filteredRequests.length, currentPage * pageSize)}
-                </b>{" "}
-                of <b>{filteredRequests.length}</b> return requests
-              </span>
-
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={currentPage <= 1}
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none transition-colors"
-                >
-                  <ChevronLeft size={14} />
-                </button>
-
-                <span className="px-2 text-slate-700 font-bold">
-                  {currentPage} / {totalPages}
-                </span>
-
-                <button
-                  type="button"
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none transition-colors"
-                >
-                  <ChevronRight size={14} />
-                </button>
-              </div>
+            <div ref={lastElementRef} className="h-4 w-full" />
+            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+              <PaginationFooter
+                loadedCount={requests.length}
+                totalCount={Math.max(requests.length, totalCount || requests.length)}
+                filteredCount={filteredRequests.length}
+                isFilteredNarrowed={filteredRequests.length !== requests.length}
+                itemLabel="return requests"
+                hasMore={hasMore}
+                loadingMore={loadingMore}
+                onLoadMore={loadMore}
+                className="border-t-0"
+              />
             </div>
           </div>
         )

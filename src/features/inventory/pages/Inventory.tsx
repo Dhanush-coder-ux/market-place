@@ -34,7 +34,7 @@ import { useApi } from "@/context/ApiContext";
 import { PriceCell } from "@/components/common/PriceCell";
 import { useHeader } from "@/context/HeaderContext";
 import { useToast } from "@/context/ToastContext";
-import { ENDPOINTS, SHOP_ID, getShopId } from "@/services/endpoints";
+import { ENDPOINTS, getShopId } from "@/services/endpoints";
 import { shopApi } from "@/services/api/shop";
 import SkeletonLoader from "@/components/common/SkeletonLoader";
 import { StatCard } from "@/components/common/StatsCard";
@@ -42,6 +42,7 @@ import { useNavigate, useLocation } from "react-router-dom";
 import { useInfiniteScroll } from "@/hooks/useInfiniteScroll";
 import { RightSidebarFilter } from "@/components/common/RightSidebarFilter";
 import { ReusableSelect, SearchBar, Button } from "@/components/ui";
+import { PaginationFooter, PaginationCountPill } from "@/components/common/PaginationFooter";
 import { AntBadge } from "@/components/ui/AntBadge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 // --- Types (unchanged) ---
@@ -1083,7 +1084,7 @@ const ProductRow = React.memo(
 );
 
 const InventoryPage = () => {
-  const { getData, postData, error, clearError } = useApi();
+  const { getData, postData, error, clearError, getLastError } = useApi();
   const { showToast } = useToast();
   const location = useLocation();
   const navigate = useNavigate();
@@ -1196,34 +1197,6 @@ const InventoryPage = () => {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  const [summaryStats, setSummaryStats] = useState<{ available: number; low: number; outOfStock: number }>({
-    available: 0,
-    low: 0,
-    outOfStock: 0,
-  });
-
-  useEffect(() => {
-    getData(`${ENDPOINTS.INVENTORIES}/by/shop/${SHOP_ID}`, {
-      active: "true",
-      limit: "100",
-      offset: "1",
-      exclude_non_tracking: "true"
-    }).then((res) => {
-      if (res && res.data) {
-        const itemsRaw: any[] = Array.isArray(res.data) ? res.data : (res.data.inventories || res.data.datas || []);
-        const available = itemsRaw.length;
-        let low = 0;
-        let outOfStock = 0;
-        itemsRaw.forEach((p: InventoryItem) => {
-          const analysis = analyzeProductStock(p);
-          if (analysis.hasOutOfStock) outOfStock++;
-          if (analysis.hasLowStock) low++;
-        });
-        setSummaryStats({ available, low, outOfStock });
-      }
-    }).catch(() => {});
-  }, [getData, refreshKey]);
-
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -1261,10 +1234,21 @@ const InventoryPage = () => {
     if (selectedItems.size === 0) return;
     setIsBulkDeleteDialogOpen(false);
     try {
+      const currentShopId = getShopId();
+      if (!currentShopId) {
+        showToast("Shop ID not found", "error");
+        return;
+      }
       const res: any = await postData(
-        `${ENDPOINTS.INVENTORIES}/${SHOP_ID}/bulk-delete`,
+        `${ENDPOINTS.INVENTORIES}/${currentShopId}/bulk-delete`,
         { ids: Array.from(selectedItems) }
       );
+      if (!res) {
+        const errMsg = getLastError();
+        clearError();
+        showToast(errMsg || "You are not authorized or failed to delete selected products.", "error");
+        return;
+      }
       const resData = res?.data || res;
       const deletedCount = resData?.deleted_count ?? 0;
       const failedCount = resData?.failed_count ?? 0;
@@ -1285,7 +1269,7 @@ const InventoryPage = () => {
   };
 
   useEffect(() => {
-    if (selectedItems.size > 1) {
+    if (selectedItems.size >= 1) {
       setBottomActions(
         <div className="flex flex-wrap items-center justify-between gap-2 w-full animate-in fade-in slide-in-from-right-4 duration-300">
           <div className="flex items-center gap-2.5 sm:gap-3">
@@ -1293,7 +1277,9 @@ const InventoryPage = () => {
               <Package size={14} />
             </div>
             <div>
-              <p className="text-[12px] font-bold text-slate-800 leading-tight">Selected {selectedItems.size} Products</p>
+              <p className="text-[12px] font-bold text-slate-800 leading-tight">
+                Selected {selectedItems.size} {selectedItems.size === 1 ? "Product" : "Products"}
+              </p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
@@ -1311,7 +1297,7 @@ const InventoryPage = () => {
             </button>
             <button
               onClick={handleBulkDelete}
-              className="h-8 px-3 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-red-650 font-bold text-[11px] transition-colors flex items-center gap-1.5"
+              className="h-8 px-3 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 font-bold text-[11px] transition-colors flex items-center gap-1.5"
             >
               <Trash2 size={13} />
               Delete All
@@ -1322,6 +1308,7 @@ const InventoryPage = () => {
     } else {
       setBottomActions(null);
     }
+    return () => setBottomActions(null);
   }, [selectedItems, setBottomActions, navigate]);
 
   const activeFiltersCount = useMemo(() => {
@@ -1350,17 +1337,25 @@ const InventoryPage = () => {
   };
 
   const fetchPage = useCallback(async (limit: number, offset: number, filters: any) => {
+    const currentShopId = getShopId();
+    if (!currentShopId) {
+      return { items: [], hasMore: false, stats: null, total: 0 };
+    }
+
     const params: any = {
       active: "true",
       limit: limit.toString(),
       offset: offset.toString(),
-      exclude_non_tracking: "true"
+      exclude_non_tracking: "true",
+      include_meta: "true"
     };
     if (filters.search) params.q = filters.search;
     if (filters.fromDate) params.from_date = filters.fromDate;
     if (filters.toDate) params.to_date = filters.toDate;
-    if (filters.stockStatus && filters.stockStatus !== "available") {
-      if (filters.stockStatus === "low") {
+    if (filters.stockStatus) {
+      if (filters.stockStatus === "available") {
+        params.stock_status = "available";
+      } else if (filters.stockStatus === "low") {
         params.stock_status = "low";
         params.exclude_outofstock = "true";
         params.exclude_stock = "true";
@@ -1371,25 +1366,34 @@ const InventoryPage = () => {
       }
     }
 
-    const res = await getData(`${ENDPOINTS.INVENTORIES}/by/shop/${SHOP_ID}`, params);
+    const res = await getData(`${ENDPOINTS.INVENTORIES}/by/shop/${currentShopId}`, params);
 
     let itemsRaw: any[] = [];
-    let fetchedStats = null;
+    let fetchedStats: { available?: number; low?: number; out_of_stock?: number; total?: number } | undefined = undefined;
     let total = 0;
 
     if (res && res.data) {
-      itemsRaw = Array.isArray(res.data) ? res.data : (res.data.inventories || res.data.datas || []);
-      if (res.data.overall_stats) {
-        fetchedStats = res.data.overall_stats;
-      } else if (res.datas?.overall_stats) {
-        fetchedStats = res.datas.overall_stats;
+      if (Array.isArray(res.data)) {
+        itemsRaw = res.data;
+        total = (res as any).total_count ?? (res as any).total ?? 0;
+      } else {
+        itemsRaw = res.data.inventories || res.data.datas || [];
+        if (res.data.overall_stats) {
+          fetchedStats = res.data.overall_stats;
+        } else if (res.datas?.overall_stats) {
+          fetchedStats = res.datas.overall_stats;
+        }
+        total = res.data.total_count ?? res.data.total ?? (res as any).total_count ?? (res as any).total ?? 0;
       }
-      total = res.data.total_count ?? res.data.total ?? (res as any).total_count ?? (res as any).total ?? 0;
     }
+
+    const hasMore = total > 0
+      ? itemsRaw.length === limit && (offset * limit) < total
+      : itemsRaw.length === limit;
 
     return {
       items: itemsRaw,
-      hasMore: itemsRaw.length === limit,
+      hasMore,
       stats: fetchedStats,
       total
     };
@@ -1403,20 +1407,34 @@ const InventoryPage = () => {
     refreshKey
   }), [debouncedSearch, fromDate, toDate, stockStatus, refreshKey]);
 
-  const { items: inventory, loading, loadingMore, hasMore, loadMore, totalCount, lastElementRef } = useInfiniteScroll({
+  const { items: inventory, loading, loadingMore, hasMore, loadMore, totalCount, stats, lastElementRef } = useInfiniteScroll({
     fetchPage,
     filters,
-    limit: 50
+    limit: 100
   });
 
-  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
-    if (scrollHeight - scrollTop - clientHeight < 350 && hasMore && !loading && !loadingMore) {
-      loadMore();
-    }
-  };
+  const summaryStats = useMemo(() => ({
+    available: stats?.available ?? stats?.total ?? 0,
+    low: stats?.low ?? 0,
+    outOfStock: stats?.out_of_stock ?? 0,
+  }), [stats]);
 
-  const isMobile = typeof window !== "undefined" && window.innerWidth < 768;
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== "undefined" ? !window.matchMedia("(min-width: 768px)").matches : false
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 768px)");
+    const update = () => setIsMobile(!mq.matches);
+    update();
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", update);
+      return () => mq.removeEventListener("change", update);
+    }
+    mq.addListener(update);
+    return () => mq.removeListener(update);
+  }, []);
 
   const availableCategories = useMemo(() => {
     const set = new Set<string>();
@@ -1483,12 +1501,24 @@ const InventoryPage = () => {
       } else if (stockStatus === "low") {
         result = result.filter((item: any) => analyzeProductStock(item).hasLowStock);
       } else if (stockStatus === "available") {
-        result = result.filter((item: any) => analyzeProductStock(item).hasInStock);
+        result = result.filter((item: any) => {
+          const stockAnalysis = analyzeProductStock(item);
+          return stockAnalysis.hasInStock || stockAnalysis.hasLowStock;
+        });
       }
     }
 
     return result;
   }, [inventory, filtersState, stockStatus]);
+
+  const effectiveTotal = totalCount > 0 ? totalCount : inventory.length;
+  const hasClientSubFilter =
+    filtersState.category !== "All" ||
+    filtersState.brand !== "All" ||
+    filtersState.type !== "All" ||
+    filtersState.visibility !== "All" ||
+    stockStatus !== "";
+  const isClientFilteredNarrowed = hasClientSubFilter && filteredInventory.length !== inventory.length;
 
 
 
@@ -1591,11 +1621,17 @@ const InventoryPage = () => {
           )}
         </Button>
 
-        {searchQuery && (
-          <span className="text-[11px] text-slate-400 font-medium ml-1 shrink-0">
-            {filteredInventory.length} result
-            {filteredInventory.length !== 1 ? "s" : ""}
-          </span>
+        {(!loading || inventory.length > 0) && (
+          <div className="ml-auto flex items-center gap-2 shrink-0">
+            <PaginationCountPill
+              loadedCount={inventory.length}
+              totalCount={effectiveTotal}
+              filteredCount={filteredInventory.length}
+              isFilteredNarrowed={isClientFilteredNarrowed}
+              itemLabel="products"
+              icon={<Package size={13} className="text-slate-500 shrink-0" />}
+            />
+          </div>
         )}
       </div>
 
@@ -1741,7 +1777,6 @@ const InventoryPage = () => {
           <>
           {/* Mobile Card View */}
           <div
-            onScroll={handleScroll}
             className="md:hidden flex-1 overflow-y-auto p-2.5 space-y-2.5"
           >
             {filteredInventory.length === 0 ? (
@@ -1875,7 +1910,6 @@ const InventoryPage = () => {
           </div>
 
           <div
-            onScroll={handleScroll}
             className="hidden md:block overflow-x-auto overflow-y-auto flex-1"
           >
             <table className="w-full text-left border-collapse whitespace-nowrap text-sm">
@@ -1971,16 +2005,25 @@ const InventoryPage = () => {
           </>
         )}
 
-        {/* Footer row count */}
+        {/* Footer row count & pagination status */}
         {!loading && inventory.length > 0 && (
-          <div className="border-t border-slate-50 px-4 py-2 flex items-center justify-between">
-            <span className="text-[11px] text-slate-400 font-medium">
-              {filteredInventory.length} of {Math.max(inventory.length, totalCount || inventory.length)} items ({hasMore ? "scroll for more" : "all loaded"})
-            </span>
-            <span className="text-[11px] text-slate-300 font-medium">
-              {expandedRows.size > 0 && `${expandedRows.size} expanded`}
-            </span>
-          </div>
+          <PaginationFooter
+            loadedCount={inventory.length}
+            totalCount={effectiveTotal}
+            filteredCount={filteredInventory.length}
+            isFilteredNarrowed={isClientFilteredNarrowed}
+            itemLabel="products"
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            onLoadMore={loadMore}
+            extraLeft={
+              expandedRows.size > 0 ? (
+                <span className="text-[11px] text-slate-400 font-medium">
+                  · {expandedRows.size} expanded
+                </span>
+              ) : null
+            }
+          />
         )}
       </div>
 

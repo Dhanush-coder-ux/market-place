@@ -10,7 +10,9 @@ import {
   RefreshCw,
   Megaphone,
   Wifi,
-  WifiOff
+  WifiOff,
+  ChevronDown,
+  ChevronUp
 } from "lucide-react";
 import { useNotifications } from "@/context/NotificationContext";
 import { useToast } from "@/context/ToastContext";
@@ -65,7 +67,13 @@ export default function NotificationsPage() {
 
   const [activeTab, setActiveTab] = useState<"all" | "unread">("all");
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [expandedErrorIds, setExpandedErrorIds] = useState<Record<string, boolean>>({});
   const { showToast } = useToast();
+
+  const toggleErrorExpand = (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    setExpandedErrorIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
@@ -129,9 +137,9 @@ export default function NotificationsPage() {
             Notifications
           </h1>
           {isProduction ? (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200" title="Only Digital Store notifications are allowed in production">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200" title="All shop, inventory, and Digital Store notifications are active">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-              Digital Store Mode
+              Production Live
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200" title="All notifications are allowed in development">
@@ -225,8 +233,6 @@ export default function NotificationsPage() {
             <p className="text-slate-500 text-sm max-w-sm">
               {activeTab === "unread" 
                 ? "You have read all notifications. Switch to 'All' tab to view past history."
-                : isProduction
-                ? "No digital store notifications right now. Only online orders and digital store alerts are displayed in production."
                 : "You don't have any notifications right now. Alerts will appear here in real-time."}
             </p>
           </div>
@@ -271,9 +277,59 @@ export default function NotificationsPage() {
                       )}
                     </div>
                     
-                    <p className={`text-sm mt-1 leading-relaxed ${isRead ? 'text-slate-500' : 'text-slate-700'}`}>
+                    <p className={`text-sm mt-1 leading-relaxed whitespace-pre-line ${isRead ? 'text-slate-500' : 'text-slate-700'}`}>
                       {notif.message}
                     </p>
+
+                    {Array.isArray(notif.additional_metadata?.errors) && notif.additional_metadata.errors.length > 0 && (() => {
+                      const rawErrors = notif.additional_metadata.errors as any[];
+                      const errors: string[] = rawErrors.map((err) =>
+                        typeof err === "string" ? err : err?.error || err?.message || JSON.stringify(err)
+                      );
+                      const isExpanded = !!expandedErrorIds[notif.id];
+                      const COLLAPSE_THRESHOLD = 3;
+                      const hasMore = errors.length > COLLAPSE_THRESHOLD;
+                      const visibleErrors = hasMore && !isExpanded ? errors.slice(0, COLLAPSE_THRESHOLD) : errors;
+
+                      return (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="mt-2.5 rounded-xl border border-red-200/80 bg-white/85 p-3 text-xs cursor-default"
+                        >
+                          <div className="flex items-center justify-between gap-2 mb-1.5">
+                            <span className="font-bold text-red-700 flex items-center gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                              Error Details ({errors.length})
+                            </span>
+                            {hasMore && (
+                              <button
+                                type="button"
+                                onClick={(e) => toggleErrorExpand(e, notif.id)}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-600 hover:text-red-800 px-2 py-0.5 rounded-md hover:bg-red-50 transition-colors"
+                              >
+                                {isExpanded ? (
+                                  <>
+                                    Show less <ChevronUp className="w-3 h-3" />
+                                  </>
+                                ) : (
+                                  <>
+                                    Show all {errors.length} <ChevronDown className="w-3 h-3" />
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </div>
+                          <ul className={`space-y-1 text-red-700/90 ${isExpanded ? "max-h-60 overflow-y-auto pr-1" : ""}`}>
+                            {visibleErrors.map((errText, idx) => (
+                              <li key={idx} className="flex items-start gap-1.5 leading-snug break-words">
+                                <span className="text-red-400 select-none mt-0.5">•</span>
+                                <span className="select-text">{errText}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      );
+                    })()}
                     
                     {/* Mobile timestamp */}
                     {notif.created_at && (

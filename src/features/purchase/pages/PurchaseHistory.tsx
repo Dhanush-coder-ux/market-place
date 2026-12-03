@@ -22,6 +22,7 @@ import {
 import { useLocation, useNavigate } from "react-router-dom";
 import { useHeader } from "@/context/HeaderContext";
 import { useBusinessApi } from "@/context/BusinessApiContext";
+import { useApi } from "@/context/ApiContext";
 import { useToast } from "@/context/ToastContext";
 import { RightSidebarFilter } from "@/components/common/RightSidebarFilter";
 import { ReusableSelect } from "@/components/ui/ReusableSelect";
@@ -30,11 +31,12 @@ import { StatCard } from "@/components/common/StatsCard";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { AntBadge, PaymentStatusBadge } from "@/components/ui/AntBadge";
 import type { PurchaseRecord } from "@/types/api";
-import { SHOP_ID } from "@/services/endpoints";
+import { ENDPOINTS, getShopId, SHOP_ID } from "@/services/endpoints";
 import { useInfiniteScroll } from "@/hooks/useInfiniteScroll";
 import SkeletonLoader from "@/components/common/SkeletonLoader";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { GradientButton, SearchBar, Button } from "@/components/ui";
+import { PaginationFooter, PaginationCountPill } from "@/components/common/PaginationFooter";
 import { SupplierRecordPaymentModal } from "@/features/supplier/components/SupplierRecordPaymentModal";
 import { PurchaseReturnDialog } from "./PurchaseDetail";
 
@@ -643,7 +645,7 @@ const AmountWithReturnHover = ({ total, returns, refundAmount }: { total: number
   );
 };
 
-const VerticalTable = ({ data, selectedIds, onSelect, totalCount, lastElementRef, loadingMore, onRefresh, onScroll, hasMore }: { data: DirectPurchaseData[]; selectedIds: Set<string>; onSelect: (po: DirectPurchaseData) => void; totalCount: number; lastElementRef?: any; loadingMore?: boolean; onRefresh?: () => void; onScroll?: (e: React.UIEvent<HTMLDivElement>) => void; hasMore?: boolean }) => {
+const VerticalTable = ({ data, loadedCount, totalCount, isFilteredNarrowed, selectedIds, onSelect, lastElementRef, loadingMore, onRefresh, hasMore, onLoadMore }: { data: DirectPurchaseData[]; loadedCount: number; totalCount: number; isFilteredNarrowed: boolean; selectedIds: Set<string>; onSelect: (po: DirectPurchaseData) => void; lastElementRef?: any; loadingMore?: boolean; onRefresh?: () => void; hasMore?: boolean; onLoadMore?: () => void }) => {
   const navigate = useNavigate();
   const { purchase } = useBusinessApi();
   const { showToast } = useToast();
@@ -660,7 +662,7 @@ const VerticalTable = ({ data, selectedIds, onSelect, totalCount, lastElementRef
 
   return (
     <div className="bg-white border border-slate-100 rounded-lg shadow-sm overflow-hidden flex flex-col flex-1 min-h-0">
-      <div onScroll={onScroll} className="overflow-x-auto overflow-y-auto flex-1 scrollbar-thin scrollbar-thumb-slate-200">
+      <div className="overflow-x-auto overflow-y-auto flex-1 scrollbar-thin scrollbar-thumb-slate-200">
         <table className="w-full text-left border-collapse whitespace-nowrap text-sm">
           <thead className="sticky top-0 z-20 bg-slate-50 border-b border-slate-100">
             <tr>
@@ -696,13 +698,12 @@ const VerticalTable = ({ data, selectedIds, onSelect, totalCount, lastElementRef
             </tr>
           </thead>
           <tbody>
-            {data.map((po, index) => {
+            {data.map((po) => {
 
               const isSelected = selectedIds.has(po.id);
               return (
                 <tr
                   key={po.id}
-                  ref={index === data.length - 1 ? lastElementRef : null}
                   className={`group cursor-default transition-colors border-b border-slate-50 ${isSelected ? "bg-blue-50 border-l-2 border-l-blue-500" : "hover:bg-slate-50/60"}`}
                 >
                   {/* Checkbox */}
@@ -911,11 +912,16 @@ const VerticalTable = ({ data, selectedIds, onSelect, totalCount, lastElementRef
       </div>
 
       {/* Footer */}
-      <div className="border-t border-slate-50 px-4 py-2 flex items-center justify-between bg-white shrink-0">
-        <span className="text-[11px] text-slate-400 font-medium">
-          {data.length} of {Math.max(data.length, totalCount || data.length)} purchases ({hasMore ? "scroll for more" : "all loaded"})
-        </span>
-      </div>
+      <PaginationFooter
+        loadedCount={loadedCount}
+        totalCount={totalCount}
+        filteredCount={data.length}
+        isFilteredNarrowed={isFilteredNarrowed}
+        itemLabel="purchases"
+        hasMore={Boolean(hasMore)}
+        loadingMore={loadingMore}
+        onLoadMore={onLoadMore}
+      />
       <GroupedItemsDrawer record={drawerRecord} onClose={() => setDrawerRecord(null)} type="purchase" />
       <SupplierRecordPaymentModal
         show={paymentModalState.show}
@@ -1028,6 +1034,7 @@ const ViewToggle = ({
 /* ================= MAIN COMPONENT ================= */
 const PurchaseHistory = () => {
   const { purchase, supplier } = useBusinessApi();
+  const { postData, getLastError } = useApi();
   const location = useLocation();
   const isCleanMode = new URLSearchParams(location.search).get("mode") === "clean";
   const { setActions, setBottomActions } = useHeader();
@@ -1145,12 +1152,18 @@ const PurchaseHistory = () => {
   };
 
   const [showBulkCancelConfirm, setShowBulkCancelConfirm] = useState(false);
+  const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false);
   const { showToast } = useToast();
 
-  const handleBulkCancel = () => {
+  const handleBulkCancel = useCallback(() => {
     if (selectedPurchases.size === 0) return;
     setShowBulkCancelConfirm(true);
-  };
+  }, [selectedPurchases.size]);
+
+  const handleBulkDelete = useCallback(() => {
+    if (selectedPurchases.size === 0) return;
+    setShowBulkDeleteConfirm(true);
+  }, [selectedPurchases.size]);
 
   const performBulkCancel = async () => {
     try {
@@ -1167,8 +1180,34 @@ const PurchaseHistory = () => {
     }
   };
 
+  const performBulkDelete = useCallback(async () => {
+    if (selectedPurchases.size === 0) return;
+    const ids = Array.from(selectedPurchases);
+    const shopId = getShopId() || SHOP_ID;
+    const res: any = await postData(`${ENDPOINTS.PURCHASES}/${shopId}/bulk-delete`, { ids });
+    if (!res) {
+      showToast(getLastError() || "Failed to delete selected purchases.", "error");
+      return;
+    }
+    const resData = res?.data || res;
+    const deletedCount = resData?.deleted_count ?? ids.length;
+    const failedCount = resData?.failed_count ?? 0;
+    const total = resData?.total ?? ids.length;
+
+    if (failedCount === 0) {
+      showToast(`Successfully deleted ${deletedCount} purchase${deletedCount === 1 ? "" : "s"}.`, "success");
+    } else if (deletedCount > 0) {
+      showToast(`Deleted ${deletedCount} of ${total} purchases. ${failedCount} could not be deleted.`, "warning");
+    } else {
+      showToast(`Could not delete selected purchases (${failedCount} failed).`, "error");
+    }
+    setSelectedPurchases(new Set());
+    window.dispatchEvent(new CustomEvent('clear-api-cache'));
+    setRefreshKey(prev => prev + 1);
+  }, [selectedPurchases, postData, getLastError, showToast]);
+
   useEffect(() => {
-    if (selectedPurchases.size > 1) {
+    if (selectedPurchases.size >= 1) {
       setBottomActions(
         <div className="flex flex-wrap items-center justify-between gap-2 w-full animate-in fade-in slide-in-from-right-4 duration-300">
           <div className="flex items-center gap-2.5 sm:gap-3">
@@ -1176,16 +1215,34 @@ const PurchaseHistory = () => {
               <ReceiptText size={14} />
             </div>
             <div>
-              <p className="text-[12px] font-bold text-slate-800 leading-tight">Selected {selectedPurchases.size} Purchases</p>
+              <p className="text-[12px] font-bold text-slate-800 leading-tight">
+                Selected {selectedPurchases.size} Purchase{selectedPurchases.size === 1 ? "" : "s"}
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
             <button
+              type="button"
+              onClick={() => setSelectedPurchases(new Set())}
+              className="h-8 px-3 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 font-semibold text-[11px] transition-colors"
+            >
+              Deselect
+            </button>
+            <button
+              type="button"
               onClick={handleBulkCancel}
-              className="h-8 px-3 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-red-655 font-bold text-[11px] transition-colors flex items-center gap-1.5"
+              className="h-8 px-3 rounded-md border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 font-bold text-[11px] transition-colors flex items-center gap-1.5"
             >
               <XCircle size={13} />
               Cancel Purchases
+            </button>
+            <button
+              type="button"
+              onClick={handleBulkDelete}
+              className="h-8 px-3 rounded-md border border-red-600 bg-red-600 hover:bg-red-700 text-white font-bold text-[11px] transition-colors flex items-center gap-1.5"
+            >
+              <Trash2 size={13} />
+              Delete All
             </button>
           </div>
         </div>
@@ -1193,7 +1250,8 @@ const PurchaseHistory = () => {
     } else {
       setBottomActions(null);
     }
-  }, [selectedPurchases, setBottomActions]);
+    return () => setBottomActions(null);
+  }, [selectedPurchases, setBottomActions, handleBulkCancel, handleBulkDelete]);
 
   const activeFiltersCount = useMemo(() => {
     let count = 0;
@@ -1220,7 +1278,8 @@ const PurchaseHistory = () => {
     const params: any = {
       view: "PURCHASE_VIEW",
       limit: limit.toString(),
-      offset: offset.toString()
+      offset: offset.toString(),
+      include_meta: "true",
     };
     if (filters.search) params.q = filters.search;
     if (filters.supplier_id) params.supplier_id = filters.supplier_id;
@@ -1237,16 +1296,17 @@ const PurchaseHistory = () => {
       params.exclude_non_return = true;
     }
 
-    const res = await purchase.getPurchasesByShop(localStorage.getItem('shop_id') || SHOP_ID, params);
+    const res = await purchase.getPurchasesByShop(getShopId() || SHOP_ID, params);
 
     const itemsRaw = res ? (Array.isArray(res?.data) ? res.data : (res?.data?.purchases ?? res?.data?.datas ?? [])) : [];
     const parsedItems = itemsRaw.map(toDisplayData);
+    const total = res?.data?.total_count ?? res?.data?.total ?? 0;
 
     return {
       items: parsedItems,
-      hasMore: itemsRaw.length === limit,
+      hasMore: total > 0 ? itemsRaw.length === limit && (offset * limit) < total : itemsRaw.length === limit,
       stats: res?.data?.overall_stats,
-      total: res?.data?.total_count || 0
+      total
     };
   }, [purchase]);
 
@@ -1265,15 +1325,8 @@ const PurchaseHistory = () => {
   const { items, loading, loadingMore, hasMore, loadMore, totalCount, lastElementRef } = useInfiniteScroll<DirectPurchaseData, any>({
     fetchPage,
     filters,
-    limit: 50
+    limit: 100
   });
-
-  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
-    if (scrollHeight - scrollTop - clientHeight < 350 && hasMore && !loading && !loadingMore) {
-      loadMore();
-    }
-  };
 
   const filtered = useMemo(() => {
     let result = items as DirectPurchaseData[];
@@ -1407,13 +1460,18 @@ const PurchaseHistory = () => {
             )}
           </Button>
 
-          {searchTerm && (
-            <span className="text-[11px] text-slate-400 font-medium ml-1 shrink-0">
-              {filtered.length} {filtered.length === 1 ? "result" : "results"}
-            </span>
-          )}
-
           <div className="flex-1" />
+
+          {(!loading || items.length > 0) && (
+            <PaginationCountPill
+              loadedCount={items.length}
+              totalCount={Math.max(items.length, totalCount || items.length)}
+              filteredCount={filtered.length}
+              isFilteredNarrowed={filtered.length !== items.length}
+              itemLabel="purchases"
+              icon={<ReceiptText size={13} className="text-slate-500 shrink-0" />}
+            />
+          )}
 
           <ViewToggle current={viewMode} onChange={setViewMode} />
         </div>
@@ -1569,19 +1627,43 @@ const PurchaseHistory = () => {
             <p className="text-xs mt-1">Try adjusting your filters</p>
           </div>
         ) : viewMode === "grid" ? (
-          <div onScroll={handleScroll} className="overflow-y-auto bg-white border border-slate-100 rounded-lg shadow-sm p-2.5 sm:p-4 flex-1 min-h-0">
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-5">
-              {filtered.map((po) => (
-                <div key={po.id}>
-                  <GridCard po={po} selected={selectedPurchases.has(po.id)} onClick={() => handleCardClick(po)} />
-                </div>
-              ))}
+          <div className="bg-white border border-slate-100 rounded-lg shadow-sm overflow-hidden flex flex-col flex-1 min-h-0">
+            <div className="overflow-y-auto p-2.5 sm:p-4 flex-1 min-h-0">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-5">
+                {filtered.map((po) => (
+                  <div key={po.id}>
+                    <GridCard po={po} selected={selectedPurchases.has(po.id)} onClick={() => handleCardClick(po)} />
+                  </div>
+                ))}
+              </div>
+              <div ref={lastElementRef} className="h-4 w-full" />
+              {loadingMore && <div className="py-4 text-center text-xs text-slate-500">Loading more...</div>}
             </div>
-            <div ref={lastElementRef} className="h-4 w-full" />
-            {loadingMore && <div className="py-4 text-center text-xs text-slate-500">Loading more...</div>}
+            <PaginationFooter
+              loadedCount={items.length}
+              totalCount={Math.max(items.length, totalCount || items.length)}
+              filteredCount={filtered.length}
+              isFilteredNarrowed={filtered.length !== items.length}
+              itemLabel="purchases"
+              hasMore={hasMore}
+              loadingMore={loadingMore}
+              onLoadMore={loadMore}
+            />
           </div>
         ) : (
-          <VerticalTable data={filtered} selectedIds={selectedPurchases} onSelect={(po) => toggleSelectPurchase(po.id)} totalCount={totalCount || filtered.length} lastElementRef={lastElementRef} loadingMore={loadingMore} onRefresh={() => setRefreshKey(prev => prev + 1)} onScroll={handleScroll} hasMore={hasMore} />
+          <VerticalTable
+            data={filtered}
+            loadedCount={items.length}
+            totalCount={Math.max(items.length, totalCount || items.length)}
+            isFilteredNarrowed={filtered.length !== items.length}
+            selectedIds={selectedPurchases}
+            onSelect={(po) => toggleSelectPurchase(po.id)}
+            lastElementRef={lastElementRef}
+            loadingMore={loadingMore}
+            onRefresh={() => setRefreshKey(prev => prev + 1)}
+            hasMore={hasMore}
+            onLoadMore={loadMore}
+          />
         )}
       </div>
       <ConfirmDialog
@@ -1591,6 +1673,16 @@ const PurchaseHistory = () => {
         title="Cancel Purchases"
         message={`Are you sure you want to cancel these ${selectedPurchases.size} purchases? This action will reverse stock and cost changes.`}
         confirmText="Cancel Purchases"
+        cancelText="Keep Purchases"
+        variant="danger"
+      />
+      <ConfirmDialog
+        isOpen={showBulkDeleteConfirm}
+        onClose={() => setShowBulkDeleteConfirm(false)}
+        onConfirm={performBulkDelete}
+        title="Delete Purchases"
+        message={`Are you sure you want to permanently delete ${selectedPurchases.size} selected purchase${selectedPurchases.size === 1 ? "" : "s"}? This action cannot be undone.`}
+        confirmText={`Delete ${selectedPurchases.size} Purchase${selectedPurchases.size === 1 ? "" : "s"}`}
         cancelText="Keep Purchases"
         variant="danger"
       />

@@ -1,7 +1,7 @@
 import { apiClient } from './apiClient';
 import { validateMandatory } from './validation';
 import { SCHEMAS } from './schemas';
-import { ENDPOINTS, SHOP_ID } from '../endpoints';
+import { ENDPOINTS, getShopId } from '../endpoints';
 
 export const supplierApi = {
   // POST /suppliers — Create supplier
@@ -19,6 +19,11 @@ export const supplierApi = {
   // DELETE /suppliers/{shop_id}/{id} — Delete supplier via path params
   deleteSupplier: async (shop_id: string, id: string) => {
     return await apiClient.delete(`${ENDPOINTS.SUPPLIERS}/${shop_id}/${id}`);
+  },
+
+  // POST /suppliers/{shop_id}/bulk-delete — Bulk delete suppliers
+  bulkDeleteSuppliers: async (shop_id: string, ids: string[]) => {
+    return await apiClient.post(`${ENDPOINTS.SUPPLIERS}/${shop_id}/bulk-delete`, { ids });
   },
 
   // PUT /suppliers/outstanding — Update outstanding amount
@@ -57,7 +62,7 @@ export const supplierApi = {
   searchSuppliers: async (query: string): Promise<any[]> => {
     try {
       const response = await apiClient.get(
-        `${ENDPOINTS.SUPPLIERS}/by/shop/${SHOP_ID}`,
+        `${ENDPOINTS.SUPPLIERS}/by/shop/${getShopId()}`,
         { q: query, limit: '100' }
       );
       const rawData = response?.data || [];
@@ -76,7 +81,7 @@ export const supplierApi = {
   getSupplierPurchaseStats: async (supplierId: string): Promise<any> => {
     try {
       const response = await apiClient.get(
-        `/purchases/stats/supplier/${SHOP_ID}/${supplierId}`
+        `/purchases/stats/supplier/${getShopId()}/${supplierId}`
       );
       return response?.data;
     } catch {

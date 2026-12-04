@@ -1,4 +1,4 @@
-import { useState, useEffect, FC, useMemo, useCallback, memo } from "react";
+import { useState, useEffect, FC, useMemo, useCallback, memo, useRef } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { ChevronLeft, ChevronRight, ListMinus, Printer, ArrowRight, X, Plus } from "lucide-react";
@@ -34,13 +34,20 @@ const tokens = {
 
 // ─── Props ───────────────────────────────────────────────────────────────────
 
+interface HoveredItemState {
+  link: SidebarLink;
+  top: number;
+  right: number;
+  height: number;
+}
+
 interface SidebarItemProps {
   link: SidebarLink;
   sidebarOpen: boolean;
   collapseTrigger: number;
   activeAccordion: string | null;
   setActiveAccordion: (name: string | null) => void;
-  onHover: (link: SidebarLink | null, top: number) => void;
+  onHover: (item: HoveredItemState | null) => void;
   onNavigate: (path: string, askNewTab?: boolean) => void;
 }
 
@@ -52,16 +59,43 @@ interface SubGroupItemProps {
 
 // ─── Sidebar Root ─────────────────────────────────────────────────────────────
 
+const SIDEBAR_STORAGE_KEY = "inventq_sidebar_open";
+
 const Sidebar: FC<{ links: SidebarLink[] }> = ({ links }) => {
-  const { pathname } = useLocation();
-  const [isOpen, setIsOpen] = useState(false);
+  const [isOpen, setIsOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_STORAGE_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [isDesktop, setIsDesktop] = useState<boolean>(() => {
+    if (typeof window === "undefined") return true;
+    return window.matchMedia("(min-width: 1024px)").matches;
+  });
 
   useEffect(() => {
-    if (pathname.startsWith("/settings") || pathname.startsWith("/profile")) {
-      setIsOpen(false);
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, String(isOpen));
+    } catch {
+      // ignore storage errors
     }
-  }, [pathname]);
-  const [hoveredItem, setHoveredItem] = useState<{ link: SidebarLink; top: number } | null>(null);
+  }, [isOpen]);
+
+  // Desktop (>=1024px) is collapsible; Tablet (768px-1023px) stays in compact floating icon mode
+  const effectiveOpen = isDesktop && isOpen;
+
+  const [hoveredItem, setHoveredItem] = useState<HoveredItemState | null>(null);
+  const hoverCloseTimer = useRef<number | null>(null);
+  const sidebarRef = useRef<HTMLDivElement | null>(null);
   const [collapseTrigger, setCollapseTrigger] = useState(0);
   const [activeAccordion, setActiveAccordion] = useState<string | null>(null);
   const [promptData, setPromptData] = useState<{ path: string; open: boolean } | null>(null);
@@ -255,10 +289,38 @@ const Sidebar: FC<{ links: SidebarLink[] }> = ({ links }) => {
       });
   }, [links, settings, allowedModules, isCurrentShopConfigured]);
 
+  const clearHoverTimer = useCallback(() => {
+    if (hoverCloseTimer.current !== null) {
+      window.clearTimeout(hoverCloseTimer.current);
+      hoverCloseTimer.current = null;
+    }
+  }, []);
+
   const handleHover = useCallback(
-    (link: SidebarLink | null, top: number) => setHoveredItem(link ? { link, top } : null),
-    []
+    (item: HoveredItemState | null) => {
+      clearHoverTimer();
+      if (item) {
+        const sidebarRight = sidebarRef.current?.getBoundingClientRect().right;
+        setHoveredItem(sidebarRight ? { ...item, right: sidebarRight } : item);
+      } else {
+        hoverCloseTimer.current = window.setTimeout(() => {
+          setHoveredItem(null);
+        }, 90);
+      }
+    },
+    [clearHoverTimer]
   );
+
+  useEffect(() => {
+    return () => clearHoverTimer();
+  }, [clearHoverTimer]);
+
+  useEffect(() => {
+    if (effectiveOpen) {
+      clearHoverTimer();
+      setHoveredItem(null);
+    }
+  }, [effectiveOpen, clearHoverTimer]);
 
   const handleCollapseAll = useCallback(() => {
     setCollapseTrigger(prev => prev + 1);
@@ -267,44 +329,45 @@ const Sidebar: FC<{ links: SidebarLink[] }> = ({ links }) => {
 
   return (
     <div
+      ref={sidebarRef}
       style={{
-        width: isOpen ? 220 : 56,
+        width: effectiveOpen ? 240 : 64,
         willChange: "width",
         background: `linear-gradient(to bottom, #286038 0%, #174B2E 50%, #0D3522 100%)`,
       }}
-      className="relative flex flex-col h-full flex-shrink-0 border-r border-white/10 transition-[width] duration-200 ease-[cubic-bezier(0.4,0,0.2,1)]"
+      className="relative flex flex-col h-full flex-shrink-0 rounded-2xl border border-white/15 shadow-[0_14px_34px_-10px_rgba(13,53,34,0.42),0_4px_12px_-2px_rgba(0,0,0,0.16)] transition-[width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]"
     >
       {/* Brand Logo */}
-      <div className={`relative flex-shrink-0 flex items-center ${isOpen ? 'px-4 pt-5 pb-2' : 'justify-center pt-5 pb-2'}`}>
+      <div className={`relative flex-shrink-0 flex items-center ${effectiveOpen ? 'px-4 pt-4 pb-2' : 'justify-center pt-4 pb-2'}`}>
         <img 
-          src={isOpen ? "/logo/inventQ.png" : "/logo/logo.png"} 
+          src={effectiveOpen ? "/logo/inventQ.png" : "/logo/logo.png"} 
           alt="inventQ" 
-          className={isOpen ? "h-[38px] w-auto object-contain drop-shadow-md" : "h-[32px] w-auto object-contain"}
+          className={effectiveOpen ? "h-[38px] w-auto object-contain drop-shadow-md" : "h-[32px] w-auto object-contain"}
         />
       </div>
 
-      {/* ── Floating collapse toggle — right edge of sidebar ── */}
+      {/* ── Floating collapse toggle — right edge of sidebar (desktop only; tablet uses compact mode) ── */}
       <button
-        onClick={() => setIsOpen(!isOpen)}
-        aria-label={isOpen ? "Collapse sidebar" : "Expand sidebar"}
-        aria-expanded={isOpen}
-        className="absolute top-[72px] z-[100] w-6 h-6 rounded-full border shadow-md flex items-center justify-center text-white/70 hover:text-white transition-all duration-150 focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/40"
-        style={{ right: -12, backgroundColor: '#286038', borderColor: '#88B878', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.25)' }}
+        onClick={() => setIsOpen((prev) => !prev)}
+        aria-label={effectiveOpen ? "Collapse sidebar" : "Expand sidebar"}
+        aria-expanded={effectiveOpen}
+        className="hidden lg:flex absolute top-[66px] z-[100] w-6 h-6 rounded-full border shadow-md items-center justify-center text-white/80 hover:text-white hover:scale-105 active:scale-95 transition-all duration-200 cursor-pointer focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/40"
+        style={{ right: -12, backgroundColor: '#286038', borderColor: '#88B878', boxShadow: '0 4px 10px -1px rgba(0,0,0,0.28)' }}
       >
-        <motion.div animate={{ rotate: isOpen ? 0 : 180 }} transition={{ duration: 0.2 }}>
+        <motion.div animate={{ rotate: effectiveOpen ? 0 : 180 }} transition={{ duration: 0.25 }}>
           <ChevronLeft size={12} strokeWidth={2.5} />
         </motion.div>
       </button>
 
       {/* Section label */}
       <AnimatePresence>
-        {isOpen && (
+        {effectiveOpen && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.12 }}
-            className="px-3 pt-4 pb-1.5 flex items-center justify-between"
+            transition={{ duration: 0.15 }}
+            className="px-3.5 pt-3 pb-1.5 flex items-center justify-between"
           >
             <span className="text-[10px] font-semibold tracking-[0.08em] uppercase text-white/35">
               Navigation
@@ -322,12 +385,12 @@ const Sidebar: FC<{ links: SidebarLink[] }> = ({ links }) => {
       </AnimatePresence>
 
       {/* Nav */}
-      <nav className="flex-1 overflow-y-auto overflow-x-hidden flex flex-col gap-0.5 px-2 py-1 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
+      <nav className="flex-1 overflow-y-auto overflow-x-hidden flex flex-col gap-0.5 px-2.5 py-1.5 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
         {filteredLinks.map((link) => (
           <SidebarItem
             key={link.name}
             link={link}
-            sidebarOpen={isOpen}
+            sidebarOpen={effectiveOpen}
             collapseTrigger={collapseTrigger}
             activeAccordion={activeAccordion}
             setActiveAccordion={setActiveAccordion}
@@ -398,49 +461,73 @@ const Sidebar: FC<{ links: SidebarLink[] }> = ({ links }) => {
         )}
       </AnimatePresence>
 
-      {/* Floating Hover Card (collapsed-state flyout submenu) */}
+      {/* Floating Hover Card / Tooltip (collapsed-state fixed overlay so it is never clipped) */}
       <AnimatePresence initial={false}>
-        {hoveredItem && !isOpen && (
-          <motion.div
-            initial={{ opacity: 0, x: -6 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: -6 }}
-            transition={{ duration: 0.12 }}
-            style={{ position: 'fixed', top: hoveredItem.top, left: 60 }}
-            onMouseEnter={() => setHoveredItem(hoveredItem)}
-            onMouseLeave={() => setHoveredItem(null)}
-            className="z-[9999] pl-2"
-          >
-            <div
-              className="border border-white/15 rounded-lg shadow-2xl py-2 w-[208px] overflow-hidden"
-              style={{ background: `linear-gradient(to bottom, #286038 0%, #174B2E 50%, #0D3522 100%)` }}
+        {hoveredItem && !effectiveOpen && (
+          hoveredItem.link.subLinks && hoveredItem.link.subLinks.length > 0 ? (
+            <motion.div
+              key={`flyout-${hoveredItem.link.name}`}
+              initial={{ opacity: 0, x: -6 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -6 }}
+              transition={{ duration: 0.12 }}
+              style={{
+                position: "fixed",
+                top: Math.min(hoveredItem.top, Math.max(16, window.innerHeight - 280)),
+                left: hoveredItem.right,
+              }}
+              onMouseEnter={clearHoverTimer}
+              onMouseLeave={() => handleHover(null)}
+              className="z-[9999] pl-3"
             >
-              <div className="px-3.5 pb-2 mb-1 border-b border-white/10">
-                <span className="text-[10px] font-semibold text-white/60 uppercase tracking-wider">{hoveredItem.link.name}</span>
+              <div
+                className="border border-white/15 rounded-xl shadow-2xl py-2 w-[212px] overflow-hidden"
+                style={{ background: `linear-gradient(to bottom, #286038 0%, #174B2E 50%, #0D3522 100%)` }}
+              >
+                <div className="px-3.5 pb-2 mb-1 border-b border-white/10">
+                  <span className="text-[10px] font-semibold text-white/60 uppercase tracking-wider">{hoveredItem.link.name}</span>
+                </div>
+                <div className="px-1.5 py-0.5 flex flex-col gap-0.5">
+                  {hoveredItem.link.subLinks.map((item) => (
+                    isSubGroup(item) ? (
+                      item.children.map(child => <FlatSubLink key={child.path} sub={child} isPopup />)
+                    ) : (
+                      <FlatSubLink key={(item as SubLink).path} sub={item as SubLink} isPopup />
+                    )
+                  ))}
+                </div>
               </div>
-              <div className="px-1.5 py-0.5 flex flex-col gap-0.5">
-                {hoveredItem.link.subLinks!.map((item) => (
-                  isSubGroup(item) ? (
-                    item.children.map(child => <FlatSubLink key={child.path} sub={child} isPopup />)
-                  ) : (
-                    <FlatSubLink key={(item as SubLink).path} sub={item as SubLink} isPopup />
-                  )
-                ))}
-              </div>
-            </div>
-          </motion.div>
+            </motion.div>
+          ) : (
+            <motion.div
+              key={`tooltip-${hoveredItem.link.name}`}
+              initial={{ opacity: 0, x: -4 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -4 }}
+              transition={{ duration: 0.12 }}
+              style={{
+                position: "fixed",
+                top: hoveredItem.top + hoveredItem.height / 2,
+                left: hoveredItem.right + 12,
+                transform: "translateY(-50%)",
+              }}
+              className="z-[9999] pointer-events-none flex items-center gap-2 bg-slate-900 text-white text-[11.5px] font-medium px-2.5 py-1.5 rounded-md whitespace-nowrap border border-white/10 shadow-lg tracking-tight"
+            >
+              <span>{hoveredItem.link.name}</span>
+            </motion.div>
+          )
         )}
       </AnimatePresence>
 
       {/* Divider */}
-      <div className="h-px bg-white/10 mx-2.5" />
+      <div className="h-px bg-white/10 mx-3" />
 
       {/* Footer */}
-      <div className="p-2 flex flex-col gap-1">
+      <div className="p-2.5 flex flex-col gap-1">
 
         {/* User */}
         <div
-          className={`flex items-center gap-2.5 px-2 py-2 rounded-lg hover:bg-white/[0.06] transition-colors duration-150 cursor-default ${isOpen ? "justify-start" : "justify-center"}`}
+          className={`flex items-center gap-2.5 px-2 py-2 rounded-lg hover:bg-white/[0.06] transition-colors duration-150 cursor-default ${effectiveOpen ? "justify-start" : "justify-center"}`}
         >
           <div
             className="w-7 h-7 rounded-full bg-gradient-to-br from-[#C49850] to-[#D4A850] shrink-0 flex items-center justify-center text-[11px] font-semibold text-white ring-2 ring-white/10"
@@ -449,7 +536,7 @@ const Sidebar: FC<{ links: SidebarLink[] }> = ({ links }) => {
             {userInfo.initial}
           </div>
           <AnimatePresence mode="wait">
-            {isOpen && (
+            {effectiveOpen && (
               <motion.div
                 key="user"
                 initial={{ opacity: 0 }}
@@ -522,15 +609,15 @@ const SidebarItem = memo(({ link, sidebarOpen, collapseTrigger, activeAccordion,
     isActive ? tokens.itemActive : tokens.itemInactive;
 
   const handleMouseEnter = useCallback((e: React.MouseEvent) => {
-    if (!sidebarOpen && hasSub) {
+    if (!sidebarOpen) {
       const rect = e.currentTarget.getBoundingClientRect();
-      onHover(link, rect.top);
+      onHover({ link, top: rect.top, right: rect.right, height: rect.height });
     }
-  }, [sidebarOpen, hasSub, onHover, link]);
+  }, [sidebarOpen, onHover, link]);
 
   const handleMouseLeave = useCallback(() => {
     if (!sidebarOpen) {
-      onHover(null, 0);
+      onHover(null);
     }
   }, [sidebarOpen, onHover]);
 
@@ -577,8 +664,6 @@ const SidebarItem = memo(({ link, sidebarOpen, collapseTrigger, activeAccordion,
                 <ChevronRight size={13} strokeWidth={2} />
               </motion.div>
             )}
-
-            {!sidebarOpen && <Tooltip label={link.name} />}
           </button>
 
           {link.addPath && sidebarOpen && (
@@ -620,7 +705,6 @@ const SidebarItem = memo(({ link, sidebarOpen, collapseTrigger, activeAccordion,
                   )}
                 </AnimatePresence>
               </div>
-              {!sidebarOpen && <Tooltip label={link.name} />}
             </div>
           ) : (
             <NavLink
@@ -663,7 +747,6 @@ const SidebarItem = memo(({ link, sidebarOpen, collapseTrigger, activeAccordion,
                         )}
                       </AnimatePresence>
                     </div>
-                    {!sidebarOpen && <Tooltip label={link.name} />}
                   </>
                 );
               }}
@@ -854,14 +937,6 @@ const AddButton: FC<{ onClick: () => void; title: string; className?: string }> 
   >
     <Plus size={11} strokeWidth={2.5} />
   </button>
-);
-
-// ─── Tooltip (collapsed state) ────────────────────────────────────────────────
-
-const Tooltip: FC<{ label: string }> = ({ label }) => (
-  <div className="absolute left-[calc(100%+8px)] top-1/2 -translate-y-1/2 flex items-center gap-2 bg-slate-900 text-white text-[11.5px] font-medium px-2.5 py-1.5 rounded-md whitespace-nowrap z-[9999] border border-white/10 shadow-lg tracking-tight opacity-0 scale-95 pointer-events-none group-hover:opacity-100 group-hover:scale-100 transition-all duration-150 delay-150">
-    <span>{label}</span>
-  </div>
 );
 
 export default Sidebar;

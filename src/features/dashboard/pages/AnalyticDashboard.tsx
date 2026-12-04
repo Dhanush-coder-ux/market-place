@@ -79,6 +79,8 @@ export interface UnifiedDashboardResponse {
     sales?: {
       shop_id?: string;
       total_cost?: number;
+      cost_with_gst?: number;
+      base_cost?: number;
       total_offline_sales?: number;
       total_offline_sales_amount?: number;
       total_online_sales?: number;
@@ -87,6 +89,28 @@ export interface UnifiedDashboardResponse {
       total_sales?: number;
       total_sales_amounts?: number;
       total_sales_stocks?: number;
+      total_orders?: number;
+      total_received_amount?: number;
+      total_bill_amount?: number;
+      gross_revenue?: number;
+      refund_amount?: number;
+      taxable_revenue?: number;
+      sales_gst_amount?: number;
+      returned_cost?: number;
+      returned_gst?: number;
+      returned_profit?: number;
+      transport_charges?: number;
+      itc_amount?: number;
+      net_gst_payable?: number;
+      itc_surplus?: number;
+      gross_profit?: number;
+      total_exchanged_amount?: number;
+      total_replacement_amount?: number;
+      exchange_net_diff?: number;
+      exchanged_orders_count?: number;
+      exchange_count?: number;
+      category_breakdown?: any[];
+      payment_breakdown?: any[];
     };
   };
   dashboard?: {
@@ -153,6 +177,261 @@ const formatDateParam = (d: Date) => {
   const month = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+};
+
+const computeItemUnitFinancials = ({
+  ci,
+  it,
+  pid,
+  vid,
+  bid,
+  origQty,
+  unitSp,
+  isGstReg,
+  productPurchaseUnitCostMap,
+  batchAllocatedChargesMap,
+  productAllocatedChargesMap,
+  productInfoMap,
+}: {
+  ci: any;
+  it?: any;
+  pid: any;
+  vid?: any;
+  bid?: any;
+  origQty: number;
+  unitSp: number;
+  isGstReg: boolean;
+  productPurchaseUnitCostMap: Record<string, number>;
+  batchAllocatedChargesMap: Record<string, number>;
+  productAllocatedChargesMap: Record<string, number>;
+  productInfoMap?: Record<string, any>;
+}) => {
+  const prodInfo = pid && productInfoMap ? productInfoMap[String(pid)] : undefined;
+  const resolveExplicitInclusive = (objs: any[], defaultVal = true): boolean => {
+    for (const obj of objs) {
+      if (!obj || typeof obj !== "object") continue;
+      if (obj.buy_price_tax_inclusive !== undefined && obj.buy_price_tax_inclusive !== null) {
+        return Boolean(obj.buy_price_tax_inclusive);
+      }
+      if (obj.cost_price_tax_inclusive !== undefined && obj.cost_price_tax_inclusive !== null) {
+        return Boolean(obj.cost_price_tax_inclusive);
+      }
+      if (obj.cost_tax_type !== undefined && obj.cost_tax_type !== null && String(obj.cost_tax_type).trim() !== "") {
+        return !["exclusive", "excl", "false", "0"].includes(String(obj.cost_tax_type).trim().toLowerCase());
+      }
+    }
+    return defaultVal;
+  };
+
+  const getPricingObj = (raw: any) => (Array.isArray(raw) ? (raw[0] || {}) : (raw && typeof raw === "object" ? raw : {}));
+  const prodTopPricing = getPricingObj(prodInfo?.pricing_infos);
+  const invUnits: any[] = Array.isArray(prodInfo?.inventory_units) ? prodInfo.inventory_units : [];
+  const matchedInvUnit = invUnits.find((u: any) => {
+    const uv = u?.variant_infos?.id || u?.variant_infos?.variant_id;
+    const ub = u?.batch_infos?.id || u?.batch_infos?.batch_id;
+    if (vid && bid) return uv === vid && ub === bid;
+    if (bid) return ub === bid;
+    if (vid) return uv === vid;
+    return false;
+  }) || invUnits[0];
+  const matchedInvPricing = getPricingObj(matchedInvUnit?.pricing_infos);
+
+  const prodGstRate =
+    Number(
+      String(
+        it?.gst ??
+          it?.gst_rate ??
+          ci.prod_gst ??
+          ci.gst ??
+          ci.gst_rate ??
+          prodInfo?.gst ??
+          prodInfo?.gst_rate ??
+          prodTopPricing?.gst ??
+          matchedInvPricing?.gst ??
+          "0"
+      ).replace(/[^0-9.]/g, "")
+    ) || 0;
+
+  const salesItemGstRate = isGstReg
+    ? (Number(String(ci.gst_rate ?? ci.gst ?? it?.gst ?? it?.gst_rate ?? prodInfo?.gst ?? "0").replace(/[^0-9.]/g, "")) || 0)
+    : 0;
+
+  const costKeys: string[] = [];
+  if (pid && vid && bid) costKeys.push(`${pid}:${vid}:${bid}`);
+  if (pid && bid) costKeys.push(`${pid}:${bid}`);
+  if (pid && vid) costKeys.push(`${pid}:${vid}`);
+  if (pid) costKeys.push(String(pid));
+
+  let purchaseUnitCost = 0;
+  for (const k of costKeys) {
+    if (productPurchaseUnitCostMap[k] && productPurchaseUnitCostMap[k] > 0) {
+      purchaseUnitCost = productPurchaseUnitCostMap[k];
+      break;
+    }
+  }
+
+  // Catalog cost from productInfoMap (handles simple, variant, batch, non-tracked)
+  const catalogRawCost =
+    Number(
+      matchedInvPricing?.cost_to_make ??
+        matchedInvPricing?.buy_price ??
+        prodInfo?.cost_to_make ??
+        prodInfo?.buy_price ??
+        prodTopPricing?.cost_to_make ??
+        prodTopPricing?.buy_price ??
+        prodInfo?.custom_fields?.cost_to_make ??
+        prodInfo?.custom_fields?.buy_price ??
+        prodInfo?.additional_infos?.cost_to_make ??
+        prodInfo?.additional_infos?.buy_price ??
+        0
+    ) || 0;
+  const catalogInclusive = resolveExplicitInclusive([
+    matchedInvPricing,
+    matchedInvUnit,
+    prodTopPricing,
+    prodInfo,
+    prodInfo?.custom_fields,
+    prodInfo?.additional_infos,
+  ], true);
+  const catalogCostWithGst = catalogRawCost > 0
+    ? (!catalogInclusive && prodGstRate > 0 ? Math.round(catalogRawCost * (1 + prodGstRate / 100) * 100) / 100 : catalogRawCost)
+    : 0;
+
+  const costAtSale = Number(ci.cost_at_sale ?? ci.cost_price ?? it?.cost_at_sale ?? 0);
+  const itemPricing = getPricingObj(it?.pricing_infos);
+  const rawBp = Number(
+    it?.raw_buy_price ??
+      it?.buy_price ??
+      itemPricing?.buy_price ??
+      ci.buy_price ??
+      ci.raw_buy_price ??
+      0
+  );
+  const isCostInclusive = resolveExplicitInclusive([
+    it,
+    itemPricing,
+    it?.custom_fields,
+    it?.additional_infos,
+    ci,
+    matchedInvPricing,
+    prodTopPricing,
+    prodInfo,
+    prodInfo?.custom_fields,
+    prodInfo?.additional_infos,
+  ], true);
+
+  let unitCostWithGst = 0;
+  if (purchaseUnitCost > 0) {
+    unitCostWithGst = purchaseUnitCost;
+  } else if (catalogCostWithGst > 0) {
+    unitCostWithGst = catalogCostWithGst;
+  } else if (costAtSale > 0) {
+    // cost_at_sale from BillingTable is already GST-inclusive
+    unitCostWithGst = costAtSale;
+  } else if (rawBp > 0) {
+    unitCostWithGst = (!isCostInclusive && prodGstRate > 0)
+      ? Math.round(rawBp * (1 + prodGstRate / 100) * 100) / 100
+      : rawBp;
+  }
+
+  let unitGst = 0;
+  if (isGstReg) {
+    const lineTax = Number(ci.gst_amount ?? ci.tax_amount ?? it?.gst_amount ?? 0);
+    if (lineTax > 0 && origQty > 0) {
+      unitGst = lineTax / origQty;
+    } else if (salesItemGstRate > 0 && unitSp > 0) {
+      unitGst = unitSp - (unitSp / (1 + salesItemGstRate / 100));
+    }
+  }
+
+  let unitItc = 0;
+  if (isGstReg && unitCostWithGst > 0 && prodGstRate > 0) {
+    unitItc = unitCostWithGst - (unitCostWithGst / (1 + prodGstRate / 100));
+  }
+
+  const batchKey = String(bid || ci.batch_id || it?.batch_id || ci.batch_number || it?.batch_number || it?.batch_name || ci.batch || "");
+  let unitCharge = 0;
+  if (batchKey && batchAllocatedChargesMap[batchKey] !== undefined) {
+    unitCharge = batchAllocatedChargesMap[batchKey];
+  } else {
+    for (const k of costKeys) {
+      if (productAllocatedChargesMap[k] !== undefined && productAllocatedChargesMap[k] > 0) {
+        unitCharge = productAllocatedChargesMap[k];
+        break;
+      }
+    }
+  }
+
+  return { unitCostWithGst, unitGst, unitItc, unitCharge };
+};
+
+const extractOrderExchanges = (o: any) => {
+  const rawExchanges: any[] = Array.isArray(o?.exchanges) ? o.exchanges : [];
+  const exchangedQtyMap: Record<string, number> = {};
+  const replacedItems: any[] = [];
+  let orderExchangedAmt = 0;
+  let orderReplacementAmt = 0;
+
+  const orderItems: any[] = Array.isArray(o?.items) ? o.items : [];
+  const activeOrderItemIds = new Set(
+    orderItems
+      .filter((oi: any) => String(oi?.status || "").toUpperCase() !== "EXCHANGED")
+      .map((oi: any) => String(oi?.id || ""))
+      .filter(Boolean)
+  );
+
+  rawExchanges.forEach((exch: any) => {
+    const retItems: any[] = exch.items || exch.exchange_items || exch.returned_items || [];
+    let exchVal = Number(exch.total_exchanged_amount ?? exch.exchanged_amount ?? 0);
+    if (exchVal === 0 && retItems.length > 0) {
+      retItems.forEach((r: any) => {
+        const rQty = Number(r.quantity ?? r.qty ?? 1);
+        exchVal += Number(r.exchange_amount ?? r.total_amount ?? (Number(r.sell_price ?? r.price ?? 0) * rQty));
+      });
+    }
+    orderExchangedAmt += exchVal;
+
+    retItems.forEach((ri: any) => {
+      const q = Number(ri.quantity ?? ri.qty ?? ri.entered_qty ?? 0);
+      if (ri.order_item_id) exchangedQtyMap[String(ri.order_item_id)] = (exchangedQtyMap[String(ri.order_item_id)] || 0) + q;
+      if (ri.product_id) exchangedQtyMap[String(ri.product_id)] = (exchangedQtyMap[String(ri.product_id)] || 0) + q;
+      if (ri.id) exchangedQtyMap[String(ri.id)] = (exchangedQtyMap[String(ri.id)] || 0) + q;
+    });
+
+    const repItems: any[] = exch.replaced_items || exch.replacement_items || [];
+    let repVal = Number(exch.total_replacement_amount ?? exch.replacement_amount ?? 0);
+    if (repVal === 0 && repItems.length > 0) {
+      repItems.forEach((r: any) => {
+        const rQty = Number(r.entered_qty ?? r.quantity ?? r.qty ?? 1);
+        repVal += Number(r.total_amount ?? (Number(r.sell_price ?? r.price ?? 0) * rQty));
+      });
+    }
+    orderReplacementAmt += repVal;
+
+    repItems.forEach((ri: any) => {
+      const repId = ri?.id ? String(ri.id) : "";
+      if (repId && activeOrderItemIds.has(repId)) return;
+      replacedItems.push(ri);
+    });
+  });
+
+  const hasItemExchangedStatus = orderItems.some(
+    (it: any) => String(it?.status || "").toUpperCase() === "EXCHANGED"
+  );
+  const isExchangeOrder =
+    o?.origin === "EXCHANGE" ||
+    o?.billing_type === "EXCHANGE" ||
+    rawExchanges.length > 0 ||
+    hasItemExchangedStatus;
+
+  return {
+    rawExchanges,
+    exchangedQtyMap,
+    replacedItems,
+    orderExchangedAmt,
+    orderReplacementAmt,
+    isExchangeOrder,
+  };
 };
 
 // ── DATE RANGES ──────────────────────────────────────────────────────────────
@@ -371,7 +650,7 @@ const AnalyticsDashboard = () => {
     const shopId = getActiveShopId();
     if (!shopId) return;
     try {
-      const res = await apiClient.get(`${ENDPOINTS.PURCHASES}/by/shop/${shopId}?limit=100`, { exclude_cancel: "true", exclude_draft: "true" });
+      const res = await apiClient.get(`${ENDPOINTS.PURCHASES}/by/shop/${shopId}?limit=100`, { exclude_draft: "true" });
       if (res) {
         const raw = res.data ?? res.datas ?? res.purchases ?? res;
         const arr = Array.isArray(raw) ? raw : (raw?.datas || raw?.purchases || raw?.items || []);
@@ -385,17 +664,29 @@ const AnalyticsDashboard = () => {
     fetchPurchases();
   }, [fetchOrders, fetchPurchases]);
 
-  // Fetch product list for names mapping
+  // Fetch product list for names & category mapping (paginated past 100 items)
   useEffect(() => {
     const fetchProducts = async () => {
       const shopId = getActiveShopId();
       if (!shopId) return;
       try {
-        const res = await apiClient.get(`${ENDPOINTS.INVENTORIES}/by/shop/${shopId}?limit=100`);
-        if (res?.data) {
-          const arr = Array.isArray(res.data) ? res.data : (res.data.datas || []);
-          setProductsList(arr);
+        const allProducts: any[] = [];
+        const limit = 500;
+        let page = 1;
+        while (page <= 10) {
+          const res = await apiClient.get(`${ENDPOINTS.INVENTORIES}/by/shop/${shopId}?limit=${limit}&page=${page}`);
+          const payload = res?.data;
+          if (!payload) break;
+          const arr = Array.isArray(payload) ? payload : (payload.datas || payload.items || []);
+          if (!arr.length) break;
+          allProducts.push(...arr);
+          const total = Number(payload.total ?? payload.total_count ?? 0);
+          if (Array.isArray(payload) || arr.length < limit || (total > 0 && allProducts.length >= total)) {
+            break;
+          }
+          page += 1;
         }
+        setProductsList(allProducts);
       } catch (e) { }
     };
     fetchProducts();
@@ -498,9 +789,15 @@ const AnalyticsDashboard = () => {
   const { productAllocatedChargesMap, batchAllocatedChargesMap, productPurchaseUnitCostMap } = useMemo(() => {
     const prodChargesMap: Record<string, { totalCharges: number; totalQty: number }> = {};
     const batchChargesMap: Record<string, number> = {};
-    const prodCostMap: Record<string, { totalSpend: number; totalQty: number }> = {};
+    const unitCostMap: Record<string, number> = {};
 
-    purchasesList.forEach((p: any) => {
+    const sortedPurchases = [...purchasesList].sort((a: any, b: any) =>
+      String(a?.created_at || a?.purchase_date || a?.date || "").localeCompare(
+        String(b?.created_at || b?.purchase_date || b?.date || "")
+      )
+    );
+
+    sortedPurchases.forEach((p: any) => {
       const st = String(p?.status || "").toUpperCase();
       if (st === "CANCELLED" || st === "CANCELED" || st === "DRAFT") return;
 
@@ -540,58 +837,60 @@ const AnalyticsDashboard = () => {
 
       items.forEach((it: any) => {
         const pid = it.product_id || it.inventory_id || it.id;
+        if (!pid) return;
+        const vid = it.variant_id || it.variant_infos?.id || it.variant_infos?.variant_id || "";
+        const bid = it.batch_id || it.batch_infos?.id || it.batch_infos?.batch_id || "";
         const q = Number(it.stocks_infos?.stocks ?? it.stocks ?? it.quantity ?? it.entered_qty ?? 0);
-        if (pid && q > 0) {
-          if (!prodChargesMap[pid]) {
-            prodChargesMap[pid] = { totalCharges: 0, totalQty: 0 };
-          }
-          prodChargesMap[pid].totalCharges += perUnitInPurchase * q;
-          prodChargesMap[pid].totalQty += q;
+
+        const keys: string[] = [];
+        if (vid && bid) keys.push(`${pid}:${vid}:${bid}`);
+        if (bid) keys.push(`${pid}:${bid}`);
+        if (vid) keys.push(`${pid}:${vid}`);
+        keys.push(String(pid));
+
+        if (q > 0 && perUnitInPurchase > 0) {
+          keys.forEach((k) => {
+            if (!prodChargesMap[k]) {
+              prodChargesMap[k] = { totalCharges: 0, totalQty: 0 };
+            }
+            prodChargesMap[k].totalCharges += perUnitInPurchase * q;
+            prodChargesMap[k].totalQty += q;
+          });
         }
 
         // Record specific batch charge if batch identifier is present
-        const bId = it.batch_infos?.name || it.batch_infos?.id || it.batch_number || it.batches?.batch_number || it.batch_id || it.id;
+        const bId = it.batch_infos?.id || it.batch_infos?.name || it.batch_number || it.batches?.batch_number || it.batch_id || it.id;
         if (bId) {
           batchChargesMap[String(bId)] = perUnitInPurchase;
         }
-      });
 
-      // Compute actual unit purchase price paid to supplier (inclusive of GST paid)
-      items.forEach((it: any) => {
-        const pid = it.product_id || it.inventory_id || it.id;
-        if (!pid) return;
-        const q = Number(it.stocks_infos?.stocks ?? it.stocks ?? it.quantity ?? it.entered_qty ?? 0);
+        // Compute actual unit purchase price paid to supplier (inclusive of GST paid)
         if (q <= 0) return;
         const itTotal = Number(it.total_amount ?? it.total ?? 0);
         const itGst = Number(String(it.gst ?? it.gst_rate ?? "0").replace(/[^0-9.]/g, "")) || 0;
         let unitCostInclGst = 0;
         if (itTotal > 0 && q > 0) {
-          unitCostInclGst = itTotal / q;
+          unitCostInclGst = Math.round((itTotal / q) * 100) / 100;
         } else {
-          const bp = Number(it.buy_price ?? it.cost_price ?? it.pricing_infos?.buy_price ?? 0);
-          unitCostInclGst = bp > 0 ? (itGst > 0 ? bp * (1 + itGst / 100) : bp) : 0;
+          const pInfos = Array.isArray(it.pricing_infos) ? (it.pricing_infos[0] || {}) : (it.pricing_infos || {});
+          const bp = Number(pInfos.buy_price ?? it.buy_price ?? it.cost_price ?? 0);
+          const itemExplicitInc = Boolean(pInfos.buy_price_tax_inclusive ?? it.buy_price_tax_inclusive);
+          if (bp > 0) {
+            unitCostInclGst = (!itemExplicitInc && itGst > 0) ? Math.round(bp * (1 + itGst / 100) * 100) / 100 : bp;
+          }
         }
         if (unitCostInclGst > 0) {
-          if (!prodCostMap[pid]) {
-            prodCostMap[pid] = { totalSpend: 0, totalQty: 0 };
-          }
-          prodCostMap[pid].totalSpend += unitCostInclGst * q;
-          prodCostMap[pid].totalQty += q;
+          keys.forEach((k) => {
+            unitCostMap[k] = unitCostInclGst;
+          });
         }
       });
     });
 
     const unitMap: Record<string, number> = {};
-    Object.entries(prodChargesMap).forEach(([pid, val]) => {
+    Object.entries(prodChargesMap).forEach(([k, val]) => {
       if (val.totalQty > 0) {
-        unitMap[pid] = Math.round((val.totalCharges / val.totalQty) * 100) / 100;
-      }
-    });
-
-    const unitCostMap: Record<string, number> = {};
-    Object.entries(prodCostMap).forEach(([pid, val]) => {
-      if (val.totalQty > 0) {
-        unitCostMap[pid] = Math.round((val.totalSpend / val.totalQty) * 100) / 100;
+        unitMap[k] = Math.round((val.totalCharges / val.totalQty) * 100) / 100;
       }
     });
 
@@ -601,6 +900,19 @@ const AnalyticsDashboard = () => {
       productPurchaseUnitCostMap: unitCostMap,
     };
   }, [purchasesList]);
+
+  const { productNameMap, productInfoMap } = useMemo(() => {
+    const nameMap: Record<string, string> = {};
+    const infoMap: Record<string, any> = {};
+    productsList.forEach((p: any) => {
+      const pid = p.id || p._id;
+      const nameVal = p.name || p.datas?.name;
+      if (pid && nameVal) nameMap[pid] = nameVal;
+      if (p.id) infoMap[p.id] = p;
+      if (p._id) infoMap[p._id] = p;
+    });
+    return { productNameMap: nameMap, productInfoMap: infoMap };
+  }, [productsList]);
 
   // ── Filtered Orders & Purchases (with GST & Returns breakdown) ──
   const filteredOrders = useMemo(() => {
@@ -631,7 +943,12 @@ const AnalyticsDashboard = () => {
     fullyReturnedOrdersCount,
     partiallyReturnedOrdersCount,
     exchangedOrdersCount,
+    exchangeCount,
+    salesExchangedAmount,
+    salesReplacementAmount,
+    salesExchangeNetDiff,
     salesReturnedProfit,
+    useClientSalesFallback,
   } = useMemo(() => {
     let list = filteredOrders;
     if (list.length === 0 && ordersList.length > 0 && activeRange === "all") {
@@ -643,6 +960,9 @@ const AnalyticsDashboard = () => {
 
     let grossRev = 0;
     let totalRefunds = 0;
+    let totalExchangedAmt = 0;
+    let totalReplacementAmt = 0;
+    let totalExchangeEvents = 0;
     let activeCost = 0;
     let returnedCost = 0;
     let activeTax = 0;
@@ -691,11 +1011,21 @@ const AnalyticsDashboard = () => {
       // ── Returns & Exchanges Extraction ──
       const rawReturns: any[] = Array.isArray(o.returns) ? o.returns : [];
       const rawReturnRequests: any[] = Array.isArray(o.return_requests) ? o.return_requests : [];
-      const rawExchanges: any[] = Array.isArray(o.exchanges) ? o.exchanges : [];
+      const {
+        rawExchanges,
+        exchangedQtyMap,
+        replacedItems,
+        orderExchangedAmt,
+        orderReplacementAmt,
+        isExchangeOrder,
+      } = extractOrderExchanges(o);
 
-      if (o.origin === "EXCHANGE" || o.billing_type === "EXCHANGE" || rawExchanges.length > 0) {
+      if (isExchangeOrder) {
         exchanged += 1;
+        totalExchangeEvents += rawExchanges.length > 0 ? rawExchanges.length : 1;
       }
+      totalExchangedAmt += orderExchangedAmt;
+      totalReplacementAmt += orderReplacementAmt;
 
       const returnedQtyMap: Record<string, number> = {};
       let orderRefundSum = 0;
@@ -757,9 +1087,17 @@ const AnalyticsDashboard = () => {
         }
         retQty = Math.min(origQty, Math.max(0, retQty));
         orderTotalReturnedQty += retQty;
-        const actQty = Math.max(0, origQty - retQty);
 
-        // Unit selling price
+        let exchOutQty = Number(ci.exchanged_quantity ?? it?.exchanged_quantity ?? 0);
+        const mappedExch = (itId && exchangedQtyMap[itId]) || (pid && exchangedQtyMap[String(pid)]) || 0;
+        if (mappedExch > exchOutQty) exchOutQty = mappedExch;
+        if (itStatus === "EXCHANGED") {
+          exchOutQty = Math.max(exchOutQty, origQty);
+        }
+        exchOutQty = Math.min(Math.max(0, origQty - retQty), Math.max(0, exchOutQty));
+
+        const actQty = Math.max(0, origQty - retQty - exchOutQty);
+
         let unitSp = 0;
         if (ci.final_inclusive !== undefined && origQty > 0) {
           unitSp = Number(ci.final_inclusive) / origQty;
@@ -769,69 +1107,22 @@ const AnalyticsDashboard = () => {
           unitSp = Number(ci.price ?? ci.selling_price ?? ci.sell_price ?? it?.sell_price ?? 0);
         }
 
-        // Supplier / Product Purchase GST rate
-        const prodGstRate = Number(String(it?.gst ?? it?.gst_rate ?? ci.prod_gst ?? "0").replace(/[^0-9.]/g, "")) || 0;
-        // Sales GST rate (0 for non-GST registered shops)
-        const salesItemGstRate = isGstReg
-          ? (Number(String(ci.gst_rate ?? ci.gst ?? it?.gst ?? it?.gst_rate ?? "0").replace(/[^0-9.]/g, "")) || 0)
-          : 0;
-
-        // True Unit cost with GST (what was paid to the supplier)
-        const costAtSale = Number(ci.cost_at_sale ?? ci.cost_price ?? it?.cost_at_sale ?? 0);
-        const rawBp = Number(it?.raw_buy_price ?? it?.buy_price ?? ci.buy_price ?? ci.raw_buy_price ?? 0);
-        const isCostInclusive = Boolean(
-          ci.buy_price_tax_inclusive ??
-          ci.cost_price_tax_inclusive ??
-          it?.buy_price_tax_inclusive ??
-          it?.cost_price_tax_inclusive ??
-          it?.custom_fields?.buy_price_tax_inclusive ??
-          it?.custom_fields?.cost_price_tax_inclusive ??
-          it?.custom_fields?.cost_tax_type === 'inclusive'
-        );
-        let unitCostWithGst = 0;
-
-        if (pid && productPurchaseUnitCostMap[pid] && productPurchaseUnitCostMap[pid] > 0) {
-          unitCostWithGst = productPurchaseUnitCostMap[pid];
-        } else if (costAtSale > 0) {
-          // If costAtSale is approximately rawBp (base price excluding GST) and item has GST and is not inclusive, add GST
-          if (!isCostInclusive && prodGstRate > 0 && rawBp > 0 && Math.abs(costAtSale - rawBp) < 1) {
-            unitCostWithGst = Math.round(costAtSale * (1 + prodGstRate / 100) * 100) / 100;
-          } else {
-            unitCostWithGst = costAtSale;
-          }
-        } else if (rawBp > 0) {
-          unitCostWithGst = (!isCostInclusive && prodGstRate > 0)
-            ? Math.round(rawBp * (1 + prodGstRate / 100) * 100) / 100
-            : rawBp;
-        }
-
-        // Unit GST (only collected and remitted for GST registered shops)
-        let unitGst = 0;
-        if (isGstReg) {
-          const lineTax = Number(ci.gst_amount ?? ci.tax_amount ?? it?.gst_amount ?? 0);
-          if (lineTax > 0 && origQty > 0) {
-            unitGst = lineTax / origQty;
-          } else if (salesItemGstRate > 0 && unitSp > 0) {
-            unitGst = unitSp - (unitSp / (1 + salesItemGstRate / 100));
-          }
-        }
-
-        // Unit ITC (only claimable by GST registered shops)
-        let unitItc = 0;
-        if (isGstReg && unitCostWithGst > 0 && prodGstRate > 0) {
-          unitItc = unitCostWithGst - (unitCostWithGst / (1 + prodGstRate / 100));
-        }
-
-        // Unit allocated charges - ONLY apply if the sold product/batch actually incurred charges!
-        const batchKey = String(ci.batch_id || it?.batch_id || ci.batch_number || it?.batch_number || it?.batch_name || ci.batch || "");
-        let unitCharge = 0;
-        if (batchKey && batchAllocatedChargesMap[batchKey] !== undefined) {
-          unitCharge = batchAllocatedChargesMap[batchKey];
-        } else if (pid && productAllocatedChargesMap[pid] !== undefined && productAllocatedChargesMap[pid] > 0) {
-          unitCharge = productAllocatedChargesMap[pid];
-        } else {
-          unitCharge = 0;
-        }
+        const vid = ci.variant_id || it?.variant_id || it?.variant_infos?.variant_id || it?.variant_infos?.id || "";
+        const bid = ci.batch_id || it?.batch_id || it?.batch_infos?.batch_id || it?.batch_infos?.id || "";
+        const { unitCostWithGst, unitGst, unitItc, unitCharge } = computeItemUnitFinancials({
+          ci,
+          it,
+          pid,
+          vid,
+          bid,
+          origQty,
+          unitSp,
+          isGstReg,
+          productPurchaseUnitCostMap,
+          batchAllocatedChargesMap,
+          productAllocatedChargesMap,
+          productInfoMap,
+        });
 
         orderItemReturnedAmount += retQty * unitSp;
         orderActiveItemsCost += actQty * unitCostWithGst;
@@ -843,14 +1134,56 @@ const AnalyticsDashboard = () => {
         orderActiveTransportAlloc += actQty * unitCharge;
       });
 
+      // Include replacement items from exchanges in active cost / GST / ITC / allocated charges
+      replacedItems.forEach((ri: any) => {
+        const pid = ri.product_id || ri.inventory_id || ri.id;
+        const vid = ri.variant_id || ri.variant_infos?.variant_id || ri.variant_infos?.id || "";
+        const bid = ri.batch_id || ri.batch_infos?.batch_id || ri.batch_infos?.id || "";
+        const origQty = Number(ri.quantity ?? ri.entered_qty ?? ri.qty ?? 1);
+        if (origQty <= 0) return;
+        const repGstRate = Number(String(ri.gst ?? ri.gst_rate ?? productInfoMap[pid]?.gst ?? "0").replace(/[^0-9.]/g, "")) || 0;
+        const rawUnitSp = Number(
+          ri.sell_price ??
+          ri.price ??
+          (ri.total_amount !== undefined && origQty > 0 ? Number(ri.total_amount) / origQty : 0)
+        );
+        const isOrderExclusiveGst =
+          isGstReg &&
+          repGstRate > 0 &&
+          String(calcInfo?.gst_type || "").toUpperCase() === "EXCLUSIVE" &&
+          (calcInfo?.include_gst === true || Number(calcInfo?.gst_amount || 0) > 0);
+        const unitSp = isOrderExclusiveGst
+          ? Math.round(rawUnitSp * (1 + repGstRate / 100) * 100) / 100
+          : rawUnitSp;
+        const { unitCostWithGst, unitGst, unitItc, unitCharge } = computeItemUnitFinancials({
+          ci: ri,
+          it: ri,
+          pid,
+          vid,
+          bid,
+          origQty,
+          unitSp,
+          isGstReg,
+          productPurchaseUnitCostMap,
+          batchAllocatedChargesMap,
+          productAllocatedChargesMap,
+          productInfoMap,
+        });
+        orderActiveItemsCost += origQty * unitCostWithGst;
+        orderActiveItemsGst += origQty * unitGst;
+        orderActiveItemsItc += origQty * unitItc;
+        orderActiveTransportAlloc += origQty * unitCharge;
+      });
+
+      const effectiveOrderTotal = Math.max(0, orderTotal - orderExchangedAmt + orderReplacementAmt);
       let finalOrderRefund = Math.max(orderRefundSum, orderItemReturnedAmount);
       if ((orderStatus === "RETURNED" || orderStatus === "REFUNDED") && finalOrderRefund <= 0) {
-        finalOrderRefund = orderTotal;
+        finalOrderRefund = effectiveOrderTotal;
       }
-      finalOrderRefund = Math.min(orderTotal, Math.max(0, finalOrderRefund));
+      finalOrderRefund = Math.min(effectiveOrderTotal, Math.max(0, finalOrderRefund));
       totalRefunds += finalOrderRefund;
 
-      const isFullyReturned = (orderTotal > 0 && finalOrderRefund >= orderTotal - 0.01) ||
+      const isFullyReturned = (effectiveOrderTotal > 0 && finalOrderRefund >= effectiveOrderTotal - 0.01) ||
         (orderTotalItemQty > 0 && orderTotalReturnedQty >= orderTotalItemQty) ||
         orderStatus === "RETURNED" ||
         orderStatus === "REFUNDED";
@@ -875,31 +1208,83 @@ const AnalyticsDashboard = () => {
       }
     });
 
-    const netRealizedRev = Math.max(0, grossRev - totalRefunds);
+    const netExchangeDiff = totalReplacementAmt - totalExchangedAmt;
+    const netRealizedRev = Math.max(0, grossRev + netExchangeDiff - totalRefunds);
     const netTaxableRev = Math.max(0, netRealizedRev - activeTax);
     const netActiveOrders = Math.max(0, totalCompleted - fullyReturned);
 
+    // If backend salesOverall reports all zeros while filteredOrders has active orders
+    // (e.g. before Analytics Sync runs), fall back consistently to client-side metrics.
+    const backendHasAnySalesSignal =
+      Number(salesOverall?.total_sales_amounts ?? 0) > 0 ||
+      Number(salesOverall?.total_sales ?? 0) > 0 ||
+      Number(salesOverall?.total_orders ?? 0) > 0 ||
+      Number(salesOverall?.gross_revenue ?? 0) > 0 ||
+      Number(salesOverall?.refund_amount ?? 0) > 0;
+    const useClientFallback = list.length > 0 && !backendHasAnySalesSignal;
+
+    const backendExchAmt = Number(salesOverall?.total_exchanged_amount ?? 0);
+    const backendReplAmt = Number(salesOverall?.total_replacement_amount ?? 0);
+    const hasBackendExchAmounts = !useClientFallback && (backendExchAmt > 0 || backendReplAmt > 0);
+
     return {
-      salesGrossRevenue: Number(salesOverall.gross_revenue ?? (salesOverall.total_sales_amounts ?? grossRev)),
-      salesReturnsRefunds: Number(salesOverall.refund_amount ?? totalRefunds),
-      salesRevenueWithGst: Number(salesOverall.total_sales_amounts ?? netRealizedRev),
-      salesTaxableRevenue: Number(salesOverall.taxable_revenue ?? netTaxableRev),
-      salesCostWithGst: Number(salesOverall.total_cost ?? activeCost),
-      salesReturnedCost: Number(salesOverall.returned_cost ?? returnedCost),
-      salesGstAmount: isGstReg ? Number(salesOverall.sales_gst_amount ?? activeTax) : 0,
-      salesReturnedGst: isGstReg ? Number(salesOverall.returned_gst ?? returnedTax) : 0,
-      salesTransportCharges: Number(salesOverall.transport_charges ?? activeTransport),
+      salesGrossRevenue: useClientFallback
+        ? grossRev
+        : Number(salesOverall.gross_revenue ?? (salesOverall.total_sales_amounts ?? grossRev)),
+      salesReturnsRefunds: useClientFallback
+        ? totalRefunds
+        : Number(salesOverall.refund_amount ?? totalRefunds),
+      salesRevenueWithGst: useClientFallback
+        ? netRealizedRev
+        : Number(salesOverall.total_sales_amounts ?? netRealizedRev),
+      salesTaxableRevenue: useClientFallback
+        ? netTaxableRev
+        : Number(salesOverall.taxable_revenue ?? netTaxableRev),
+      salesCostWithGst: useClientFallback
+        ? activeCost
+        : Number(salesOverall.cost_with_gst ?? (isGstReg ? (Number(salesOverall.base_cost ?? salesOverall.total_cost ?? 0) + Number(salesOverall.itc_amount ?? 0)) : Number(salesOverall.total_cost ?? activeCost))),
+      salesReturnedCost: useClientFallback
+        ? returnedCost
+        : Number(salesOverall.returned_cost ?? returnedCost),
+      salesGstAmount: isGstReg
+        ? (useClientFallback ? activeTax : Number(salesOverall.sales_gst_amount ?? activeTax))
+        : 0,
+      salesReturnedGst: isGstReg
+        ? (useClientFallback ? returnedTax : Number(salesOverall.returned_gst ?? returnedTax))
+        : 0,
+      salesTransportCharges: useClientFallback
+        ? activeTransport
+        : Number(salesOverall.transport_charges ?? activeTransport),
       allocatedSalesTransport: activeAllocatedTransport,
-      soldItemsInputGst: isGstReg ? Number(salesOverall.itc_amount ?? activeInputGst) : 0,
-      ordersCountFromList: Number(salesOverall.total_sales ?? netActiveOrders),
+      soldItemsInputGst: isGstReg
+        ? (useClientFallback ? activeInputGst : Number(salesOverall.itc_amount ?? activeInputGst))
+        : 0,
+      ordersCountFromList: useClientFallback
+        ? netActiveOrders
+        : Number(salesOverall.total_sales ?? netActiveOrders),
       totalOrdersPlacedCount: totalPlaced,
-      completedOrdersCount: Number(salesOverall.total_sales ?? totalCompleted),
+      completedOrdersCount: useClientFallback
+        ? totalCompleted
+        : Number(salesOverall.total_sales ?? totalCompleted),
       fullyReturnedOrdersCount: fullyReturned,
       partiallyReturnedOrdersCount: partiallyReturned,
-      exchangedOrdersCount: exchanged,
-      salesReturnedProfit: returnedProfit,
+      exchangedOrdersCount: (!useClientFallback && Number(salesOverall?.exchanged_orders_count ?? 0) > 0)
+        ? Number(salesOverall.exchanged_orders_count)
+        : exchanged,
+      exchangeCount: (!useClientFallback && Number(salesOverall?.exchange_count ?? 0) > 0)
+        ? Number(salesOverall.exchange_count)
+        : totalExchangeEvents,
+      salesExchangedAmount: (!useClientFallback && backendExchAmt > 0) ? backendExchAmt : totalExchangedAmt,
+      salesReplacementAmount: (!useClientFallback && backendReplAmt > 0) ? backendReplAmt : totalReplacementAmt,
+      salesExchangeNetDiff: hasBackendExchAmounts
+        ? Number(salesOverall?.exchange_net_diff ?? (backendReplAmt - backendExchAmt))
+        : netExchangeDiff,
+      salesReturnedProfit: (!useClientFallback && salesOverall?.returned_profit !== undefined)
+        ? Number(salesOverall.returned_profit)
+        : returnedProfit,
+      useClientSalesFallback: useClientFallback,
     };
-  }, [filteredOrders, ordersList, activeRange, productAllocatedChargesMap, batchAllocatedChargesMap, productPurchaseUnitCostMap, isGstReg, salesOverall]);
+  }, [filteredOrders, ordersList, activeRange, productAllocatedChargesMap, batchAllocatedChargesMap, productPurchaseUnitCostMap, productInfoMap, isGstReg, salesOverall]);
 
   const filteredPurchases = useMemo(() => {
     if (!purchasesList.length) return [];
@@ -922,16 +1307,57 @@ const AnalyticsDashboard = () => {
     purchasesCountFromList,
     purchasesStocksFromList,
     totalPurchaseReturnsCount,
+    canceledPurchaseAmount,
+    canceledPurchaseCount,
   } = useMemo(() => {
+    const matchesSupplierAndDate = (p: any) => {
+      const suppId = p.supplier_id || p.supplier?.supplier_id || p.supplier;
+      if (selectedSupplier && suppId !== selectedSupplier) return false;
+      if (!dateRange?.start || !dateRange?.end) return true;
+      const pDate = new Date(p.purchase_date || p.created_at || p.date || 0);
+      return pDate >= dateRange.start && pDate <= dateRange.end;
+    };
+
+    const getPurchaseGrandTotal = (p: any): number => {
+      if (Number(p.total_cost || 0) > 0) return Number(p.total_cost);
+      if (Number(p.total_amount || 0) > 0) return Number(p.total_amount);
+      if (Number(p.grand_total || 0) > 0) return Number(p.grand_total);
+      const calcInfo = p.calculation_infos || p.calculations || {};
+      const calcTotal = Number(calcInfo?.grand_total ?? calcInfo?.total ?? 0);
+      if (calcTotal > 0) return calcTotal;
+      const itemsTotal = Array.isArray(p.items) ? p.items.reduce((s: number, it: any) => s + Number(it.total_amount || 0), 0) : 0;
+      if (itemsTotal > 0) return itemsTotal;
+      const baseAndGst = Number(p.item_infos?.total_pur_cost || 0) + Number(p.item_infos?.total_gst_amount || 0);
+      const distributeBy = String(calcInfo?.distribute_by || "NONE").toUpperCase();
+      const extraCharges = distributeBy === "NONE"
+        ? (Number(p.charges_infos?.transport_charge || 0) + Number(p.charges_infos?.other_charge || 0))
+        : 0;
+      return baseAndGst + extraCharges;
+    };
+
     // When date filtering is active (activeRange !== "all" or dateRange is set),
     // strictly respect filteredPurchases so a period with 0 purchases correctly yields 0 spend and 0 GST.
     const isDateFiltered = activeRange !== "all" || Boolean(dateRange?.start && dateRange?.end);
     let list = filteredPurchases;
     if (!isDateFiltered && list.length === 0 && purchasesList.length > 0) {
-      list = selectedSupplier
-        ? purchasesList.filter((p: any) => (p.supplier_id === selectedSupplier || p.supplier === selectedSupplier) && String(p?.status || "").toUpperCase() !== "CANCELLED" && String(p?.status || "").toUpperCase() !== "DRAFT")
-        : purchasesList.filter((p: any) => String(p?.status || "").toUpperCase() !== "CANCELLED" && String(p?.status || "").toUpperCase() !== "DRAFT");
+      list = purchasesList.filter((p: any) => {
+        const st = String(p?.status || "").toUpperCase();
+        if (st === "CANCELLED" || st === "CANCELED" || st === "DRAFT") return false;
+        const suppId = p.supplier_id || p.supplier?.supplier_id || p.supplier;
+        return !selectedSupplier || suppId === selectedSupplier;
+      });
     }
+
+    const canceledList = purchasesList.filter((p: any) => {
+      const st = String(p?.status || "").toUpperCase();
+      if (st !== "CANCELLED" && st !== "CANCELED") return false;
+      return isDateFiltered
+        ? matchesSupplierAndDate(p)
+        : (!selectedSupplier || (p.supplier_id || p.supplier?.supplier_id || p.supplier) === selectedSupplier);
+    });
+
+    const clientCanceledAmount = canceledList.reduce((sum: number, p: any) => sum + getPurchaseGrandTotal(p), 0);
+    const clientCanceledCount = canceledList.length;
 
     let grossSpend = 0;
     let totalReturns = 0;
@@ -950,15 +1376,7 @@ const AnalyticsDashboard = () => {
         p.calculation_infos?.total_tax ??
         0
       );
-      const itemsTotal = Array.isArray(p.items) ? p.items.reduce((s: number, it: any) => s + Number(it.total_amount || 0), 0) : 0;
-      const calcTotal = Number(p.calculation_infos?.grand_total ?? p.calculation_infos?.total ?? 0);
-      const withGst = Number(
-        p.total_amount ??
-        p.grand_total ??
-        (calcTotal > 0 ? calcTotal : undefined) ??
-        (itemsTotal > 0 ? itemsTotal : undefined) ??
-        (Number(p.item_infos?.total_pur_cost || 0) + Number(p.item_infos?.total_gst_amount || 0))
-      );
+      const withGst = getPurchaseGrandTotal(p);
       const stocks = Number(
         p.item_infos?.total_stocks ??
         (Array.isArray(p.items) ? p.items.reduce((s: number, it: any) => s + Number(it.quantity ?? it.stocks ?? 1), 0) : 0)
@@ -1021,6 +1439,9 @@ const AnalyticsDashboard = () => {
     const netStocks = Math.max(0, totalStocks - returnStocks);
     const taxableSpend = Math.max(0, netSpend - netGst);
 
+    const backendCanceledAmount = Number(purchaseOverall.canceled_purchase_amount ?? purchaseOverall.canceled_amount ?? 0);
+    const backendCanceledCount = Number(purchaseOverall.canceled_purchase_count ?? purchaseOverall.canceled_count ?? 0);
+
     return {
       purchaseGrossSpend: Number(purchaseOverall.gross_spend ?? (purchaseOverall.total_purchase_amounts ?? grossSpend)),
       totalPurchaseReturns: Number(purchaseOverall.total_returns ?? totalReturns),
@@ -1030,6 +1451,8 @@ const AnalyticsDashboard = () => {
       purchasesCountFromList: Number(purchaseOverall.total_purchase ?? list.length),
       purchasesStocksFromList: Number(purchaseOverall.total_purchase_stocks ?? netStocks),
       totalPurchaseReturnsCount: Number(purchaseOverall.returns_count ?? returnsCount),
+      canceledPurchaseAmount: backendCanceledAmount > 0 ? backendCanceledAmount : clientCanceledAmount,
+      canceledPurchaseCount: backendCanceledCount > 0 ? backendCanceledCount : clientCanceledCount,
     };
   }, [filteredPurchases, purchasesList, selectedSupplier, activeRange, dateRange, purchaseOverall, isGstReg]);
 
@@ -1047,7 +1470,7 @@ const AnalyticsDashboard = () => {
 
   const netRevenue = salesRevenueWithGst > 0 ? salesRevenueWithGst : fallbackRevenue;
 
-  const totalCost = Number(salesOverall.total_cost ?? 0);
+  const totalCost = useClientSalesFallback ? salesCostWithGst : Number(salesOverall.total_cost ?? 0);
 
   const fallbackPurchaseAmount = isFiltered
     ? Number(purchaseOverall.total_purchase_amounts ?? 0)
@@ -1068,18 +1491,18 @@ const AnalyticsDashboard = () => {
   // Profit with GST included (Revenue with GST - Cost of goods sold with GST)
   const effectiveCost = (salesCostWithGst > 0)
     ? salesCostWithGst
-    : (totalCost > 0 ? totalCost : Math.max(0, netRevenue - (salesOverall.total_profit !== undefined ? Number(salesOverall.total_profit) : 0)));
+    : (totalCost > 0 ? totalCost : Math.max(0, netRevenue - (!useClientSalesFallback && salesOverall.total_profit !== undefined ? Number(salesOverall.total_profit) : 0)));
 
   // Gross Profit = Selling Price (with GST) − Purchase Cost (with GST) of delivered items
-  const grossProfit = salesOverall.gross_profit !== undefined
+  const grossProfit = (!useClientSalesFallback && salesOverall.gross_profit !== undefined)
     ? Number(salesOverall.gross_profit)
     : ((salesRevenueWithGst > 0 && effectiveCost > 0)
         ? (salesRevenueWithGst - effectiveCost)
-        : (salesOverall.total_profit !== undefined ? Number(salesOverall.total_profit) : (netRevenue - totalCost)));
+        : ((!useClientSalesFallback && salesOverall.total_profit !== undefined) ? Number(salesOverall.total_profit) : (netRevenue - effectiveCost)));
 
   // Transport charges: allocated per sale / per sold unit
   // ONLY applied if the sold items or sales order actually incurred transport/delivery charges
-  const transportCharges = salesOverall.transport_charges !== undefined
+  const transportCharges = (!useClientSalesFallback && salesOverall.transport_charges !== undefined)
     ? Number(salesOverall.transport_charges)
     : Math.max(0, (allocatedSalesTransport || 0) + (salesTransportCharges || 0));
 
@@ -1090,7 +1513,7 @@ const AnalyticsDashboard = () => {
   const hasNoSales = totalOrders === 0 || netRevenue === 0 || (ordersList.length > 0 && filteredOrders.length === 0);
   const purchaseGstClaimed = hasNoSales
     ? 0
-    : (salesOverall.itc_amount !== undefined
+    : ((!useClientSalesFallback && salesOverall.itc_amount !== undefined)
         ? Number(salesOverall.itc_amount)
         : (soldItemsInputGst > 0
             ? soldItemsInputGst
@@ -1103,9 +1526,8 @@ const AnalyticsDashboard = () => {
   const outputGstDeduction = isGstReg ? salesGstAmount : 0;
 
   // Net Realized Profit = Gross Profit − Output GST (if reg) − Transport + Input GST ITC (if reg)
-  // For Non-GST shops: Output GST is 0, ITC is 0, so:
-  // Net Profit = Gross Profit − Transport = Selling Price − Purchase Cost − Transport = 130 - 100 - 20 = 10.00!
-  const netRealizedProfit = salesOverall.total_profit !== undefined
+  // Accrual profit includes both cash and customer credit sales.
+  const netRealizedProfit = (!useClientSalesFallback && salesOverall.total_profit !== undefined)
     ? Number(salesOverall.total_profit)
     : (grossProfit - outputGstDeduction - transportCharges + itcAmount);
 
@@ -1115,14 +1537,14 @@ const AnalyticsDashboard = () => {
   // Net GST payable is 0.
   // itcSurplus accurately reflects whether there was actual purchase GST in that period or 0.
   const netGstPayable = isGstReg
-    ? (salesOverall.net_gst_payable !== undefined
+    ? ((!useClientSalesFallback && salesOverall.net_gst_payable !== undefined)
         ? Number(salesOverall.net_gst_payable)
         : (hasNoSales && salesGstAmount === 0
             ? 0
             : Math.max(0, salesGstAmount - salesBasedPurchaseGst)))
     : 0;
   const itcSurplus = isGstReg
-    ? (salesOverall.itc_surplus !== undefined
+    ? ((!useClientSalesFallback && salesOverall.itc_surplus !== undefined)
         ? Number(salesOverall.itc_surplus)
         : (hasNoSales && salesGstAmount === 0
             ? (purchaseGstAmount > 0 ? purchaseGstAmount : 0)
@@ -1172,94 +1594,123 @@ const AnalyticsDashboard = () => {
     ? netProfitMargin
     : (globalViewMode === "gross" ? grossMargin : netProfitMargin);
   
-  const customerOutstanding = Number(customerOverall?.total_outstandings ?? 0);
-  const receivedAmount = useMemo(() => {
-    if (salesOverall.total_received_amount !== undefined && Number(salesOverall.total_received_amount) > 0) {
-      return Number(salesOverall.total_received_amount);
-    }
-    if (salesOverall.total_bill_amount !== undefined && Number(salesOverall.total_bill_amount) > 0) {
-      return Number(salesOverall.total_bill_amount);
-    }
+  const { clientReceivedAmount, clientCreditAmount } = useMemo(() => {
+    let sumReceived = 0;
+    let sumCredit = 0;
 
-    if (ordersList.length > 0) {
-      let sumReceived = 0;
-      let hasCompletedOrders = false;
-      filteredOrders.forEach((o: any) => {
-        const calcInfo = o.calculation_infos || {};
-        const total = Number(
-          calcInfo.grand_total ??
-          calcInfo.total ??
-          o.item_infos?.total_order_amount ??
-          o.total_sellprice ??
-          o.total_amount ??
-          o.total ??
-          0
-        );
+    filteredOrders.forEach((o: any) => {
+      const calcInfo = o.calculation_infos || {};
+      const baseTotal = Number(
+        calcInfo.grand_total ??
+        calcInfo.total ??
+        o.item_infos?.total_order_amount ??
+        o.total_sellprice ??
+        o.total_amount ??
+        o.total ??
+        0
+      );
+      const { orderExchangedAmt, orderReplacementAmt } = extractOrderExchanges(o);
+      const total = Math.max(0, baseTotal - orderExchangedAmt + orderReplacementAmt);
 
-        // Deduct refund from received amount
-        const rawReturns: any[] = Array.isArray(o.returns) ? o.returns : [];
-        let orderRefund = 0;
-        rawReturns.forEach((ret: any) => {
-          orderRefund += Number(ret.total_refund_amount ?? ret.refund_amount ?? ret.amount ?? 0);
-        });
-        const directRefund = Number(o.refund_amount ?? o.total_refund ?? 0);
-        if (directRefund > orderRefund) orderRefund = directRefund;
-        if (["RETURNED", "REFUNDED"].includes(String(o.status || "").toUpperCase()) && orderRefund <= 0) {
-          orderRefund = total;
-        }
+      const rawReturns: any[] = Array.isArray(o.returns) ? o.returns : [];
+      let orderRefund = 0;
+      rawReturns.forEach((ret: any) => {
+        orderRefund += Number(ret.total_refund_amount ?? ret.refund_amount ?? ret.amount ?? 0);
+      });
+      const directRefund = Number(o.refund_amount ?? o.total_refund ?? 0);
+      if (directRefund > orderRefund) orderRefund = directRefund;
+      if (["RETURNED", "REFUNDED"].includes(String(o.status || "").toUpperCase()) && orderRefund <= 0) {
+        orderRefund = total;
+      }
 
-        const pInfos = o.payment_infos || o.payments || {};
-        let orderReceived = 0;
-        let isCredit = false;
+      const pInfos = o.payment_infos || o.payments || {};
+      let orderReceived = 0;
+      let orderCredit = 0;
+      let isCredit = false;
 
-        if (typeof pInfos === "object" && !Array.isArray(pInfos) && Object.keys(pInfos).length > 0) {
-          Object.entries(pInfos).forEach(([k, v]) => {
-            const amt = Number(typeof v === "object" ? (v as any)?.amount : v) || 0;
-            if (normalizePaymentMethod(k) !== "On Credit") {
-              orderReceived += amt;
-            } else {
-              isCredit = true;
-            }
-          });
-        } else if (Array.isArray(pInfos) && pInfos.length > 0) {
-          pInfos.forEach((p: any) => {
-            const m = typeof p === "string" ? p : (p.method || p.payment_method || p.mode || "");
-            const amt = Number(p.amount) || total;
-            if (normalizePaymentMethod(m) !== "On Credit") {
-              orderReceived += amt;
-            } else {
-              isCredit = true;
-            }
-          });
-        } else if (o.payment_method || o.payment_mode) {
-          if (normalizePaymentMethod(o.payment_method || o.payment_mode) !== "On Credit") {
-            orderReceived = total;
+      if (typeof pInfos === "object" && !Array.isArray(pInfos) && Object.keys(pInfos).length > 0) {
+        Object.entries(pInfos).forEach(([k, v]) => {
+          const amt = Number(typeof v === "object" ? (v as any)?.amount : v) || 0;
+          if (normalizePaymentMethod(k) !== "On Credit") {
+            orderReceived += amt;
           } else {
             isCredit = true;
+            orderCredit += amt;
           }
+        });
+      } else if (Array.isArray(pInfos) && pInfos.length > 0) {
+        pInfos.forEach((p: any) => {
+          const m = typeof p === "string" ? p : (p.method || p.payment_method || p.mode || "");
+          const amt = (p && typeof p === "object" && p.amount !== undefined && p.amount !== null)
+            ? Number(p.amount)
+            : total;
+          if (normalizePaymentMethod(m) !== "On Credit") {
+            orderReceived += amt;
+          } else {
+            isCredit = true;
+            orderCredit += amt;
+          }
+        });
+      } else if (o.payment_method || o.payment_mode) {
+        if (normalizePaymentMethod(o.payment_method || o.payment_mode) !== "On Credit") {
+          orderReceived = total;
         } else {
-          orderReceived = total;
+          isCredit = true;
+          orderCredit = total;
         }
+      } else {
+        orderReceived = total;
+      }
 
-        if (orderReceived <= 0 && !isCredit && total > 0) {
-          orderReceived = total;
-        }
+      if (orderReceived <= 0 && !isCredit && total > 0) {
+        orderReceived = total;
+      }
+      if (orderCredit <= 0 && isCredit && orderReceived === 0 && total > 0) {
+        orderCredit = total;
+      }
 
-        // Net received for this order
-        const netOrderReceived = Math.max(0, orderReceived - orderRefund);
-        sumReceived += netOrderReceived;
-        hasCompletedOrders = true;
-      });
+      const netOrderReceived = Math.max(0, orderReceived - orderRefund);
+      const remainingRefund = Math.max(0, orderRefund - orderReceived);
+      const netOrderCredit = Math.max(0, orderCredit - remainingRefund);
 
-      if (hasCompletedOrders) return sumReceived;
+      sumReceived += netOrderReceived;
+      sumCredit += netOrderCredit;
+    });
+
+    return { clientReceivedAmount: sumReceived, clientCreditAmount: sumCredit };
+  }, [filteredOrders]);
+
+  const customerOutstanding = useMemo(() => {
+    const backendOut = customerOverall?.total_outstandings;
+    if (useClientSalesFallback && Number(backendOut ?? 0) === 0 && clientCreditAmount > 0) {
+      return clientCreditAmount;
     }
+    if (backendOut !== undefined && backendOut !== null) {
+      return Number(backendOut);
+    }
+    return clientCreditAmount;
+  }, [customerOverall, useClientSalesFallback, clientCreditAmount]);
 
+  const receivedAmount = useMemo(() => {
+    // When backend salesOverall provides total_received_amount (and isn't in unsynced all-zero fallback),
+    // respect it even when 0 (e.g. 100% credit sales) — NEVER fall back to total_bill_amount.
+    if (!useClientSalesFallback && salesOverall?.total_received_amount !== undefined && salesOverall?.total_received_amount !== null) {
+      return Number(salesOverall.total_received_amount);
+    }
+    if (ordersList.length > 0) {
+      return clientReceivedAmount;
+    }
     return Number(customerOverall?.total_cleared_amounts ?? Math.max(0, netRevenue - customerOutstanding));
-  }, [ordersList, filteredOrders, salesOverall, customerOverall, customerOutstanding, netRevenue]);
+  }, [useClientSalesFallback, salesOverall, ordersList.length, clientReceivedAmount, customerOverall, netRevenue, customerOutstanding]);
 
   const totalReturnsCount = fullyReturnedOrdersCount + partiallyReturnedOrdersCount;
+  const hasExchanges = exchangedOrdersCount > 0 || salesExchangedAmount > 0 || salesReplacementAmount > 0;
+  const displayExchangeAmount = salesReplacementAmount > 0 ? salesReplacementAmount : salesExchangedAmount;
+  const displayExchangeCardValue = salesExchangeNetDiff !== 0
+    ? `${salesExchangeNetDiff > 0 ? "+" : "−"}${fmt(Math.abs(salesExchangeNetDiff))}`
+    : fmt(displayExchangeAmount);
 
-  // Name lookup maps
+  // Name & supplier lookup map
   const supplierNameMap = useMemo(() => {
     const map: Record<string, string> = {};
     suppliers.forEach((s: any) => {
@@ -1268,15 +1719,6 @@ const AnalyticsDashboard = () => {
     });
     return map;
   }, [suppliers]);
-
-  const productNameMap = useMemo(() => {
-    const map: Record<string, string> = {};
-    productsList.forEach((p: any) => {
-      const nameVal = p.name || p.datas?.name;
-      if (nameVal) map[p.id] = nameVal;
-    });
-    return map;
-  }, [productsList]);
 
   // Format daily trend for chart
   const dailyTrend = useMemo(() => {
@@ -1418,7 +1860,9 @@ const AnalyticsDashboard = () => {
         } else if (Array.isArray(pInfos) && pInfos.length > 0) {
           pInfos.forEach((p: any) => {
             const m = typeof p === "string" ? p : (p.method || p.payment_method || p.mode || "");
-            const amt = Number(p.amount) || total;
+            const amt = (p && typeof p === "object" && p.amount !== undefined && p.amount !== null)
+              ? Number(p.amount)
+              : total;
             const norm = normalizePaymentMethod(m);
             if (counts[norm]) {
               const effectiveAmt = orderRefund > 0 ? Math.max(0, amt - orderRefund) : amt;
@@ -1457,68 +1901,147 @@ const AnalyticsDashboard = () => {
   // Top Products
   const topProducts = useMemo(() => {
     if (ordersList.length > 0) {
-      const prodMap: Record<string, { product_id: string; name: string; total_qty: number; total_revenue: number; total_profit: number }> = {};
+      const prodMap: Record<string, {
+        product_id: string;
+        name: string;
+        category_name?: string;
+        total_qty: number;
+        total_revenue: number;
+        total_profit: number;
+      }> = {};
+
+      const accumulateItem = (lineItem: any, netQty: number, origQty: number) => {
+        if (netQty <= 0) return;
+        const pid = lineItem.product_id || lineItem.inventory_id || lineItem.id;
+        if (!pid) return;
+        const prodInfo = productInfoMap[pid];
+        const name = productNameMap[pid] || lineItem.name || "Product";
+        const catName =
+          lineItem.category_infos?.name ||
+          lineItem.category_name ||
+          lineItem.category ||
+          prodInfo?.category_infos?.name ||
+          prodInfo?.categories?.[0] ||
+          prodInfo?.category ||
+          "";
+
+        const vid = lineItem.variant_id || lineItem.variant_infos?.variant_id || lineItem.variant_infos?.id || "";
+        const bid = lineItem.batch_id || lineItem.batch_infos?.batch_id || lineItem.batch_infos?.id || "";
+        const unitSp = Number(
+          lineItem.sell_price ??
+          lineItem.price ??
+          (origQty > 0 ? (Number(lineItem.total_amount || 0) / origQty) : 0)
+        );
+        const rev = (lineItem.total_amount !== undefined && netQty === origQty && Number(lineItem.total_amount) > 0)
+          ? Number(lineItem.total_amount)
+          : unitSp * netQty;
+
+        const { unitCostWithGst, unitGst, unitItc, unitCharge } = computeItemUnitFinancials({
+          ci: lineItem,
+          it: lineItem,
+          pid,
+          vid,
+          bid,
+          origQty,
+          unitSp,
+          isGstReg,
+          productPurchaseUnitCostMap,
+          batchAllocatedChargesMap,
+          productAllocatedChargesMap,
+          productInfoMap,
+        });
+
+        const profit = isGstReg
+          ? ((rev - unitGst * netQty) - ((unitCostWithGst - unitItc + unitCharge) * netQty))
+          : (rev - ((unitCostWithGst + unitCharge) * netQty));
+
+        if (!prodMap[pid]) {
+          prodMap[pid] = {
+            product_id: pid,
+            name,
+            category_name: catName || undefined,
+            total_qty: 0,
+            total_revenue: 0,
+            total_profit: 0,
+          };
+        } else if (!prodMap[pid].category_name && catName) {
+          prodMap[pid].category_name = catName;
+        }
+        prodMap[pid].total_qty += netQty;
+        prodMap[pid].total_revenue += rev;
+        prodMap[pid].total_profit += profit;
+      };
+
       filteredOrders.forEach((o: any) => {
         const orderStatus = String(o?.status || "").toUpperCase();
         if (orderStatus === "RETURNED" || orderStatus === "REFUNDED") return;
 
         const rawReturns: any[] = Array.isArray(o.returns) ? o.returns : [];
+        const rawReturnRequests: any[] = Array.isArray(o.return_requests) ? o.return_requests : [];
         const returnedQtyMap: Record<string, number> = {};
         rawReturns.forEach((ret: any) => {
-          const rItems = Array.isArray(ret.items) ? ret.items : [];
+          const rItems = Array.isArray(ret.items) ? ret.items : (Array.isArray(ret.returned_items) ? ret.returned_items : []);
           rItems.forEach((ri: any) => {
-            const q = Number(ri.quantity ?? ri.qty ?? 0);
+            const q = Number(ri.quantity ?? ri.qty ?? ri.entered_qty ?? 0);
             if (ri.order_item_id) returnedQtyMap[String(ri.order_item_id)] = (returnedQtyMap[String(ri.order_item_id)] || 0) + q;
             if (ri.product_id) returnedQtyMap[String(ri.product_id)] = (returnedQtyMap[String(ri.product_id)] || 0) + q;
             if (ri.id) returnedQtyMap[String(ri.id)] = (returnedQtyMap[String(ri.id)] || 0) + q;
           });
         });
 
+        const acceptedStatuses = ["ACCEPTED", "APPROVED", "COMPLETED", "RETURNED"];
+        rawReturnRequests.forEach((rr: any) => {
+          if (!acceptedStatuses.includes(String(rr.status || "").toUpperCase())) return;
+          const rrItems = Array.isArray(rr.items) ? rr.items : [];
+          rrItems.forEach((ri: any) => {
+            const q = Number(ri.quantity ?? ri.qty ?? 0);
+            if (ri.order_item_id) returnedQtyMap[String(ri.order_item_id)] = (returnedQtyMap[String(ri.order_item_id)] || 0) + q;
+            if (ri.product_id) returnedQtyMap[String(ri.product_id)] = (returnedQtyMap[String(ri.product_id)] || 0) + q;
+          });
+        });
+
+        const { exchangedQtyMap, replacedItems } = extractOrderExchanges(o);
+
         const items = o.items || [];
         items.forEach((item: any) => {
           const pid = item.product_id || item.inventory_id || item.id;
           if (!pid) return;
-          const name = productNameMap[pid] || item.name || "Product";
-          const qty = Number(item.quantity ?? item.stocks ?? 1);
+          const qty = Number(item.quantity ?? item.entered_qty ?? item.stocks ?? 1);
           const itId = String(item.id || pid);
+
           let retQty = Number(item.returned_quantity ?? 0);
           if ((returnedQtyMap[itId] || 0) > retQty) retQty = returnedQtyMap[itId];
           if ((returnedQtyMap[String(pid)] || 0) > retQty) retQty = returnedQtyMap[String(pid)];
           retQty = Math.min(qty, Math.max(0, retQty));
-          const netQty = Math.max(0, qty - retQty);
-          if (netQty <= 0) return;
 
-          const unitSp = Number(item.sell_price ?? (qty > 0 ? (Number(item.total_amount || 0) / qty) : 0));
-          const rev = unitSp * netQty;
-          const itemGst = Number(String(item.gst ?? item.gst_rate ?? "0").replace(/[^0-9.]/g, "")) || 0;
-          const rawBuyPrice = Number(item.raw_buy_price ?? item.buy_price ?? 0);
-          const costAtSale = Number(item.cost_at_sale ?? 0);
-          let unitCostWithGst = 0;
-          if (pid && productPurchaseUnitCostMap[pid] && productPurchaseUnitCostMap[pid] > 0) {
-            unitCostWithGst = productPurchaseUnitCostMap[pid];
-          } else if (costAtSale > 0) {
-            if (itemGst > 0 && rawBuyPrice > 0 && Math.abs(costAtSale - rawBuyPrice) < 1) {
-              unitCostWithGst = Math.round(costAtSale * (1 + itemGst / 100) * 100) / 100;
-            } else {
-              unitCostWithGst = costAtSale;
-            }
-          } else if (rawBuyPrice > 0) {
-            unitCostWithGst = itemGst > 0 ? Math.round(rawBuyPrice * (1 + itemGst / 100) * 100) / 100 : rawBuyPrice;
+          let exchOutQty = Number(item.exchanged_quantity ?? 0);
+          if ((exchangedQtyMap[itId] || 0) > exchOutQty) exchOutQty = exchangedQtyMap[itId];
+          if ((exchangedQtyMap[String(pid)] || 0) > exchOutQty) exchOutQty = exchangedQtyMap[String(pid)];
+          if (String(item.status || "").toUpperCase() === "EXCHANGED") {
+            exchOutQty = Math.max(exchOutQty, qty);
           }
+          exchOutQty = Math.min(Math.max(0, qty - retQty), Math.max(0, exchOutQty));
 
-          const unitTransport = (!isGstReg && pid && productAllocatedChargesMap[pid] !== undefined && productAllocatedChargesMap[pid] > 0)
-            ? productAllocatedChargesMap[pid]
-            : 0;
+          const netQty = Math.max(0, qty - retQty - exchOutQty);
+          accumulateItem(item, netQty, qty);
+        });
 
-          const cost = (unitCostWithGst + unitTransport) * netQty;
-          const profit = rev - cost;
-
-          if (!prodMap[pid]) {
-            prodMap[pid] = { product_id: pid, name, total_qty: 0, total_revenue: 0, total_profit: 0 };
+        // Include replacement items delivered via o.exchanges[].replaced_items
+        const oCalcInfo = o.calculation_infos || {};
+        const oIsExclGst =
+          isGstReg &&
+          String(oCalcInfo?.gst_type || "").toUpperCase() === "EXCLUSIVE" &&
+          (oCalcInfo?.include_gst === true || Number(oCalcInfo?.gst_amount || 0) > 0);
+        replacedItems.forEach((rep: any) => {
+          const qty = Number(rep.quantity ?? rep.entered_qty ?? rep.qty ?? 1);
+          const netQty = Math.max(0, qty - Number(rep.returned_quantity ?? 0));
+          const rGst = Number(String(rep.gst ?? rep.gst_rate ?? productInfoMap[rep.product_id || rep.inventory_id || rep.id]?.gst ?? "0").replace(/[^0-9.]/g, "")) || 0;
+          if (oIsExclGst && rGst > 0) {
+            const adjSp = Math.round(Number(rep.sell_price ?? rep.price ?? 0) * (1 + rGst / 100) * 100) / 100;
+            accumulateItem({ ...rep, sell_price: adjSp, total_amount: adjSp * qty }, netQty, qty);
+          } else {
+            accumulateItem(rep, netQty, qty);
           }
-          prodMap[pid].total_qty += netQty;
-          prodMap[pid].total_revenue += rev;
-          prodMap[pid].total_profit += profit;
         });
       });
 
@@ -1536,7 +2059,16 @@ const AnalyticsDashboard = () => {
     const raw = stats?.top?.top_products || stats?.dashboard?.inventory?.top_products || [];
     return raw
       .map((p: any) => {
+        const prodInfo = productInfoMap[p.product_id];
         const pName = productNameMap[p.product_id] || p.product_name || p.name || p.product_id || "Product";
+        const catName =
+          p.category_infos?.name ||
+          p.category_name ||
+          p.category ||
+          prodInfo?.category_infos?.name ||
+          prodInfo?.categories?.[0] ||
+          prodInfo?.category ||
+          undefined;
         const totalQty = Number(p.total_sales_stocks ?? (p.total_sales_amounts ? 1 : 0));
         const totalRev = Number(p.total_sales_amounts ?? p.total_revenue ?? 0);
         const unitCost = Number(p.buy_price ?? p.cost_price ?? 0);
@@ -1545,6 +2077,7 @@ const AnalyticsDashboard = () => {
         return {
           ...p,
           name: pName,
+          category_name: catName,
           total_qty: totalQty,
           total_revenue: totalRev,
           total_profit: totalProfitVal,
@@ -1557,14 +2090,32 @@ const AnalyticsDashboard = () => {
         }
         return b.total_revenue - a.total_revenue;
       });
-  }, [ordersList, filteredOrders, stats, productNameMap, productPurchaseUnitCostMap, productAllocatedChargesMap, isGstReg]);
+  }, [ordersList, filteredOrders, stats, productNameMap, productInfoMap, productPurchaseUnitCostMap, batchAllocatedChargesMap, productAllocatedChargesMap, isGstReg]);
 
   // Sales by Category
   const salesByCategory = useMemo(() => {
+    const backendCategories = salesOverall?.category_breakdown;
+    if (!useClientSalesFallback && Array.isArray(backendCategories) && backendCategories.length > 0) {
+      const mapped = backendCategories
+        .map((c: any) => ({
+          category: c.category || c.category_name || c.name || c._id || "General",
+          revenue: Number(c.revenue ?? c.total_revenue ?? c.total_sales_amounts ?? c.amount ?? c.value ?? 0),
+        }))
+        .filter((c: any) => c.revenue > 0)
+        .sort((a: any, b: any) => b.revenue - a.revenue);
+      if (mapped.length > 0) return mapped;
+    }
+
     const map: Record<string, number> = {};
     topProducts.forEach((p: any) => {
-      const prodInfo = productsList.find((prod) => prod.id === p.product_id);
-      const catName = prodInfo?.categories?.[0] || prodInfo?.category || p.category || "General";
+      const prodInfo = productInfoMap[p.product_id];
+      const catName =
+        prodInfo?.category_infos?.name ||
+        prodInfo?.categories?.[0] ||
+        prodInfo?.category ||
+        p.category_name ||
+        p.category ||
+        "General";
       map[catName] = (map[catName] || 0) + (p.total_revenue || 0);
     });
 
@@ -1572,7 +2123,7 @@ const AnalyticsDashboard = () => {
       .filter(([_, revenue]) => revenue > 0)
       .map(([category, revenue]) => ({ category, revenue }))
       .sort((a, b) => b.revenue - a.revenue);
-  }, [topProducts, productsList]);
+  }, [topProducts, productInfoMap, salesOverall, useClientSalesFallback]);
 
   // Top Suppliers
   const topSuppliers = useMemo(() => {
@@ -1755,9 +2306,11 @@ const AnalyticsDashboard = () => {
                       <div className="flex items-start justify-between gap-3">
                         <div>
                           <div className="font-semibold text-slate-800">Total Procurement (incl. GST)</div>
-                          <div className="text-[11px] text-[#74839A]">Gross purchases before returns</div>
+                          <div className="text-[11px] text-[#74839A]">
+                            {canceledPurchaseAmount > 0 ? "Gross purchases before returns & cancellations" : "Gross purchases before returns"}
+                          </div>
                         </div>
-                        <span className="font-semibold text-slate-800 tabular-nums">+{fmt(purchaseGrossSpend)}</span>
+                        <span className="font-semibold text-slate-800 tabular-nums">+{fmt(purchaseGrossSpend + canceledPurchaseAmount)}</span>
                       </div>
 
                       {/* Step 2: Less Purchase Returns */}
@@ -1770,6 +2323,19 @@ const AnalyticsDashboard = () => {
                         </div>
                         <span className={`font-semibold tabular-nums ${totalPurchaseReturns > 0 ? "text-rose-600" : "text-slate-400"}`}>
                           {totalPurchaseReturns > 0 ? `−${fmt(totalPurchaseReturns)}` : "₹0.00"}
+                        </span>
+                      </div>
+
+                      {/* Step 2b: Less Canceled Purchases */}
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="font-semibold text-slate-800">− Canceled Purchases</div>
+                          <div className="text-[11px] text-[#74839A]">
+                            {canceledPurchaseCount > 0 ? `${canceledPurchaseCount} canceled purchase(s)` : "No canceled purchases"}
+                          </div>
+                        </div>
+                        <span className={`font-semibold tabular-nums ${canceledPurchaseAmount > 0 ? "text-rose-600" : "text-slate-400"}`}>
+                          {canceledPurchaseAmount > 0 ? `−${fmt(canceledPurchaseAmount)}` : "₹0.00"}
                         </span>
                       </div>
 
@@ -1850,6 +2416,17 @@ const AnalyticsDashboard = () => {
                   </span>
                 </div>
               )}
+              <div className="flex items-center justify-between text-xs">
+                <div className="flex items-center gap-1.5">
+                  <span className={`w-2 h-2 rounded-full ${canceledPurchaseAmount > 0 ? "bg-rose-400" : "bg-slate-300"}`}></span>
+                  <span className="text-[11px] font-medium text-[#74839A] uppercase tracking-wider">
+                    Canceled{canceledPurchaseCount > 0 ? ` (${canceledPurchaseCount})` : ""}
+                  </span>
+                </div>
+                <span className={`font-semibold tabular-nums ${canceledPurchaseAmount > 0 ? "text-rose-600" : "text-slate-400"}`}>
+                  {loading ? "—" : (canceledPurchaseAmount > 0 ? `-${fmt(canceledPurchaseAmount)}` : fmt(0))}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -1898,6 +2475,22 @@ const AnalyticsDashboard = () => {
                         </span>
                       </div>
 
+                      {/* Step 2b: Exchanges (if any) */}
+                      {hasExchanges && (
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <div className="font-semibold text-slate-800">± Exchanges ({exchangedOrdersCount})</div>
+                            <div className="text-[11px] text-[#74839A]">
+                              Replaced {fmt(salesReplacementAmount)} / Returned {fmt(salesExchangedAmount)}
+                            </div>
+                          </div>
+                          <span className={`font-semibold tabular-nums ${salesExchangeNetDiff > 0 ? "text-blue-700" : salesExchangeNetDiff < 0 ? "text-rose-600" : "text-slate-700"}`}>
+                            {salesExchangeNetDiff > 0 ? "+" : salesExchangeNetDiff < 0 ? "−" : ""}
+                            {fmt(Math.abs(salesExchangeNetDiff))}
+                          </span>
+                        </div>
+                      )}
+
                       {/* Divider */}
                       <div className="pt-2 border-t border-dashed border-[#E5EAF0]" />
 
@@ -1905,7 +2498,7 @@ const AnalyticsDashboard = () => {
                       <div className="flex items-start justify-between gap-3 bg-emerald-50/70 p-2.5 rounded-lg border border-emerald-100">
                         <div>
                           <div className="font-bold text-emerald-950 text-xs">= Net Realized Revenue</div>
-                          <div className="text-[10px] text-emerald-800 font-medium">Realized sales cash inflow</div>
+                          <div className="text-[10px] text-emerald-800 font-medium">Realized sales revenue (cash & credit)</div>
                         </div>
                         <span className="text-sm font-bold text-emerald-700 tabular-nums">
                           {fmt(salesRevenueWithGst)}
@@ -1977,6 +2570,20 @@ const AnalyticsDashboard = () => {
                     <span className="font-medium text-[#74839A]">Returns</span>
                   </div>
                   <span className="font-semibold text-rose-600 tabular-nums">-{loading ? "—" : fmt(salesReturnsRefunds)}</span>
+                </div>
+              )}
+              {hasExchanges && (
+                <div
+                  className="flex items-center justify-between text-xs"
+                  title={`Replaced ${fmt(salesReplacementAmount)} / Returned ${fmt(salesExchangedAmount)}`}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-blue-500"></span>
+                    <span className="font-medium text-[#74839A]">Exchanges</span>
+                  </div>
+                  <span className="font-semibold text-blue-700 tabular-nums">
+                    {loading ? "—" : displayExchangeCardValue}
+                  </span>
                 </div>
               )}
             </div>
@@ -2071,12 +2678,33 @@ const AnalyticsDashboard = () => {
                             <div>
                               <div className="font-bold text-emerald-950 text-xs">= Net Profit</div>
                               <div className="text-[10px] text-emerald-800 font-medium">
-                                True cash profit in hand ({netProfitMargin.toFixed(1)}% margin)
+                                Net profit (includes cash & credit sales · {netProfitMargin.toFixed(1)}% margin)
                               </div>
                             </div>
                             <span className="text-sm font-bold text-emerald-700 tabular-nums">
                               {fmt(netRealizedProfit)}
                             </span>
+                          </div>
+
+                          <div className="space-y-1 text-[11px] pt-1">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[#0D9F6E] font-medium">Received:</span>
+                              <span className="font-semibold text-[#0D9F6E] tabular-nums">{fmt(receivedAmount)}</span>
+                            </div>
+                            <div className="flex items-center justify-between">
+                              <span className="text-[#D69A35] font-medium">Credit / Outstanding:</span>
+                              <span className="font-semibold text-[#D69A35] tabular-nums">{fmt(customerOutstanding)}</span>
+                            </div>
+                            {hasExchanges && (
+                              <div className="flex items-center justify-between pt-1 border-t border-dashed border-[#E5EAF0]">
+                                <span className="text-blue-700 font-medium">
+                                  Exchanges ({exchangedOrdersCount} · Replaced {fmt(salesReplacementAmount)} / Ret {fmt(salesExchangedAmount)}):
+                                </span>
+                                <span className="font-semibold text-blue-700 tabular-nums">
+                                  {displayExchangeCardValue}
+                                </span>
+                              </div>
+                            )}
                           </div>
 
                           <div className="bg-amber-50/70 p-2.5 rounded-lg border border-amber-200/80 text-[11px] text-amber-900 leading-relaxed">
@@ -2181,12 +2809,33 @@ const AnalyticsDashboard = () => {
                             <div>
                               <div className="font-bold text-emerald-950 text-xs">= Net Realized Profit</div>
                               <div className="text-[10px] text-emerald-800 font-medium">
-                                True cash profit in hand ({netProfitMargin.toFixed(1)}% margin)
+                                Net profit (includes cash & credit sales · {netProfitMargin.toFixed(1)}% margin)
                               </div>
                             </div>
                             <span className="text-sm font-bold text-emerald-700 tabular-nums">
                               {fmt(netRealizedProfit)}
                             </span>
+                          </div>
+
+                          <div className="space-y-1 text-[11px] pt-1">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[#0D9F6E] font-medium">Received:</span>
+                              <span className="font-semibold text-[#0D9F6E] tabular-nums">{fmt(receivedAmount)}</span>
+                            </div>
+                            <div className="flex items-center justify-between">
+                              <span className="text-[#D69A35] font-medium">Credit / Outstanding:</span>
+                              <span className="font-semibold text-[#D69A35] tabular-nums">{fmt(customerOutstanding)}</span>
+                            </div>
+                            {hasExchanges && (
+                              <div className="flex items-center justify-between pt-1 border-t border-dashed border-[#E5EAF0]">
+                                <span className="text-blue-700 font-medium">
+                                  Exchanges ({exchangedOrdersCount} · Replaced {fmt(salesReplacementAmount)} / Ret {fmt(salesExchangedAmount)}):
+                                </span>
+                                <span className="font-semibold text-blue-700 tabular-nums">
+                                  {displayExchangeCardValue}
+                                </span>
+                              </div>
+                            )}
                           </div>
                         </>
                       )}
@@ -2258,6 +2907,20 @@ const AnalyticsDashboard = () => {
                   </div>
                   <span className="font-semibold text-rose-600 tabular-nums">
                     -{loading ? "—" : fmt(salesReturnedProfit)}
+                  </span>
+                </div>
+              )}
+              {hasExchanges && (
+                <div
+                  className="flex items-center justify-between text-xs"
+                  title={`Replaced ${fmt(salesReplacementAmount)} / Returned ${fmt(salesExchangedAmount)}`}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-blue-500"></span>
+                    <span className="text-[11px] font-medium text-[#74839A] uppercase tracking-wider">Exchanges</span>
+                  </div>
+                  <span className="font-semibold text-blue-700 tabular-nums">
+                    {loading ? "—" : displayExchangeCardValue}
                   </span>
                 </div>
               )}
@@ -2479,11 +3142,25 @@ const AnalyticsDashboard = () => {
                             <span className="font-semibold text-amber-700 tabular-nums">{partiallyReturnedOrdersCount}</span>
                           </div>
                         )}
-                        {exchangedOrdersCount > 0 && (
-                          <div className="flex items-center justify-between text-[#74839A]">
-                            <span>Exchange Orders:</span>
-                            <span className="font-semibold text-blue-700 tabular-nums">{exchangedOrdersCount}</span>
-                          </div>
+                        {hasExchanges && (
+                          <>
+                            <div className="flex items-center justify-between text-[#74839A]">
+                              <span>Exchange Orders:</span>
+                              <span className="font-semibold text-blue-700 tabular-nums">{exchangedOrdersCount}</span>
+                            </div>
+                            <div className="flex items-center justify-between text-[#74839A]">
+                              <span>Exchange Amount:</span>
+                              <span className="font-semibold text-blue-700 tabular-nums">{fmt(displayExchangeAmount)}</span>
+                            </div>
+                            {salesExchangedAmount > 0 && salesReplacementAmount > 0 && (
+                              <div className="flex items-center justify-between text-[11px] text-[#74839A]">
+                                <span>Returned / Replaced:</span>
+                                <span className="font-medium text-slate-700 tabular-nums">
+                                  {fmt(salesExchangedAmount)} / {fmt(salesReplacementAmount)}
+                                </span>
+                              </div>
+                            )}
+                          </>
                         )}
                       </div>
 
@@ -2524,11 +3201,25 @@ const AnalyticsDashboard = () => {
               </div>
             </div>
 
-            <div className="mt-5 pt-3.5 border-t border-[#E5EAF0]">
+            <div className="mt-5 pt-3.5 border-t border-[#E5EAF0] space-y-1.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-[11px] font-medium text-[#74839A] uppercase tracking-wider">Period</span>
                 <span className="font-medium text-[#27364B]">{RANGE_LABELS[activeRange]}</span>
               </div>
+              {hasExchanges && (
+                <div
+                  className="flex items-center justify-between text-xs"
+                  title={`Returned ${fmt(salesExchangedAmount)} / Replaced ${fmt(salesReplacementAmount)}`}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-blue-500"></span>
+                    <span className="text-[11px] font-medium text-[#74839A] uppercase tracking-wider">Exchanges</span>
+                  </div>
+                  <span className="font-semibold text-blue-700 tabular-nums">
+                    {loading ? "—" : `${exchangedOrdersCount} (${fmt(displayExchangeAmount)})`}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -2690,6 +3381,18 @@ const AnalyticsDashboard = () => {
                               {totalReturnsCount}
                             </span>
                           </div>
+                          {hasExchanges && (
+                            <>
+                              <div className="flex items-center justify-between text-[#74839A]">
+                                <span>Exchange Orders:</span>
+                                <span className="font-semibold text-blue-700 tabular-nums">{exchangedOrdersCount}</span>
+                              </div>
+                              <div className="flex items-center justify-between text-[#74839A]">
+                                <span>Exchange Amount:</span>
+                                <span className="font-semibold text-blue-700 tabular-nums">{fmt(displayExchangeAmount)}</span>
+                              </div>
+                            </>
+                          )}
                         </div>
                       </CardInfoPopover>
                     </div>
@@ -2822,6 +3525,61 @@ const AnalyticsDashboard = () => {
                     <p className={`text-lg font-semibold tabular-nums ${totalReturnsCount > 0 ? "text-rose-600" : "text-[#27364B]"}`}>
                       {totalReturnsCount}
                     </p>
+                  </div>
+
+                  {/* 5. Exchanges */}
+                  <div className="col-span-2 bg-[#F7F9FA] border border-[#E5EAF0] rounded-xl p-3 hover:bg-white hover:border-[#D1D9E2] transition-colors flex flex-col justify-between">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[11px] font-medium text-[#74839A]">Exchanges</span>
+                      <CardInfoPopover
+                        title="Exchanges Breakdown"
+                        align="end"
+                        badge={
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full border bg-blue-50 text-blue-700 border-blue-200">
+                            {exchangedOrdersCount} Order{exchangedOrdersCount === 1 ? "" : "s"}
+                          </span>
+                        }
+                      >
+                        <div className="space-y-1.5 text-xs">
+                          <div className="flex items-center justify-between text-[#74839A]">
+                            <span>Exchange Orders:</span>
+                            <span className="font-semibold text-blue-700 tabular-nums">{exchangedOrdersCount}</span>
+                          </div>
+                          {exchangeCount > 0 && (
+                            <div className="flex items-center justify-between text-[#74839A]">
+                              <span>Exchange Events:</span>
+                              <span className="font-semibold text-slate-800 tabular-nums">{exchangeCount}</span>
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between text-[#74839A]">
+                            <span>Exchanged (Returned) Value:</span>
+                            <span className="font-semibold text-slate-800 tabular-nums">{fmt(salesExchangedAmount)}</span>
+                          </div>
+                          <div className="flex items-center justify-between text-[#74839A]">
+                            <span>Replacement Value:</span>
+                            <span className="font-semibold text-blue-700 tabular-nums">{fmt(salesReplacementAmount)}</span>
+                          </div>
+                          <div className="pt-2 border-t border-dashed border-[#E5EAF0] flex items-center justify-between font-bold text-slate-800">
+                            <span>Net Exchange Diff:</span>
+                            <span className={`tabular-nums ${salesExchangeNetDiff >= 0 ? "text-blue-700" : "text-rose-600"}`}>
+                              {salesExchangeNetDiff > 0 ? "+" : salesExchangeNetDiff < 0 ? "−" : ""}
+                              {fmt(Math.abs(salesExchangeNetDiff))}
+                            </span>
+                          </div>
+                        </div>
+                      </CardInfoPopover>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <p className={`text-lg font-semibold tabular-nums ${hasExchanges ? "text-blue-700" : "text-[#27364B]"}`}>
+                        {fmt(displayExchangeAmount)}
+                      </p>
+                      <span className="text-[11px] font-medium text-[#74839A] tabular-nums">
+                        {exchangedOrdersCount} order{exchangedOrdersCount === 1 ? "" : "s"}
+                        {salesExchangeNetDiff !== 0
+                          ? ` · Net ${salesExchangeNetDiff > 0 ? "+" : "−"}${fmt(Math.abs(salesExchangeNetDiff))}`
+                          : ""}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -3063,6 +3821,12 @@ const AnalyticsDashboard = () => {
         initialGrossProfit={initialGrossProfit}
         initialSellingPrice={initialSalesRevenue}
         initialPurchaseCost={initialPurchaseCost}
+        receivedAmount={receivedAmount}
+        customerOutstanding={customerOutstanding}
+        totalExchangedAmount={salesExchangedAmount}
+        totalReplacementAmount={salesReplacementAmount}
+        exchangeNetDiff={salesExchangeNetDiff}
+        exchangedOrdersCount={exchangedOrdersCount}
       />
     </div>
   );

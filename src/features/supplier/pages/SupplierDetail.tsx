@@ -193,7 +193,7 @@ export default function SupplierDetail() {
            setPurchases(r?.data ? (Array.isArray(r.data) ? r.data : [r.data]) : []);
         });
       } else if (activeTab === 2) {
-        supplierApi.getClearedHistory(SHOP_ID, id, { exclude_cancel: true }).then((res: any) => {
+        supplierApi.getClearedHistory(SHOP_ID, id, { exclude_cancel: false }).then((res: any) => {
           let historyList = res?.data ? (Array.isArray(res.data) ? res.data : [res.data]) : [];
           if (res?.data?.datas) historyList = res.data.datas;
           setClearedHistory(historyList);
@@ -302,7 +302,7 @@ export default function SupplierDetail() {
         setPurchases(r?.data ? (Array.isArray(r.data) ? r.data : [r.data]) : []);
       })
       .catch(() => {});
-    supplierApi.getClearedHistory(SHOP_ID, id, { exclude_cancel: true })
+    supplierApi.getClearedHistory(SHOP_ID, id, { exclude_cancel: false })
       .then((res: any) => {
         let historyList = res?.data ? (Array.isArray(res.data) ? res.data : [res.data]) : [];
         if (res?.data?.datas) historyList = res.data.datas;
@@ -806,6 +806,93 @@ export default function SupplierDetail() {
               return shouldShowAdjusted ? "ADJUSTED" : "RETURN REFUND";
             };
 
+            const parseAdjustmentFromNotes = (notes: string): number => {
+              if (!notes) return 0;
+              const match = notes.match(
+                /(?:payment reduced by|reduced by|cost increased by|cost reduced by|increased by|correction of|cleared of|payment of|refund amount:\s*|outstanding(?: of| cleared| reduced by)?\s*:?)\s*(?:₹|INR)?\s*([0-9]+(?:\.[0-9]+)?)/i
+              );
+              return match && match[1] ? parseFloat(match[1]) || 0 : 0;
+            };
+
+            const getLedgerEntryMeta = (h: any) => {
+              const notesStr = String(h.notes || "");
+              const notesLower = notesStr.toLowerCase();
+              const entityLower = String(h.entity_name || "").toLowerCase();
+              const typeUpper = String(h.type || "").toUpperCase().trim();
+              const methodUpper = String(h.payment_method || h.method || "").toUpperCase().trim();
+
+              const isCancelled =
+                typeUpper === "CANCELLED" ||
+                typeUpper === "CANCELED" ||
+                methodUpper === "CANCELLED" ||
+                methodUpper === "CANCELED" ||
+                notesLower.includes("cancelled purchase") ||
+                notesLower.includes("canceled purchase") ||
+                notesLower.includes("cancel purchase");
+
+              const isPurchaseReturn =
+                !isCancelled &&
+                (typeUpper === "PURCHASE_RETURN" ||
+                  typeUpper === "REFUND" ||
+                  typeUpper === "REFUNDED" ||
+                  entityLower.includes("return") ||
+                  entityLower.includes("refund") ||
+                  notesLower.includes("purchase return") ||
+                  notesLower.includes("refund") ||
+                  methodUpper.includes("RETURN") ||
+                  methodUpper.includes("REFUND") ||
+                  methodUpper === "ADJUSTED");
+
+              const isPaymentReduced =
+                !isCancelled &&
+                !isPurchaseReturn &&
+                (notesLower.includes("payment reduced") || notesLower.includes("reduced by"));
+
+              const isExplicitIncreaseNote =
+                isPaymentReduced ||
+                notesLower.includes("cost increased") ||
+                notesLower.includes("increased by");
+
+              const isInitialCreated =
+                !isCancelled &&
+                !isPurchaseReturn &&
+                !isExplicitIncreaseNote &&
+                (notesLower.includes("created") || notesLower.includes("initial"));
+
+              const isOutstandingIncrease =
+                !isCancelled &&
+                !isPurchaseReturn &&
+                (isPaymentReduced || isExplicitIncreaseNote || (typeUpper === "INCREMENT" && !isInitialCreated));
+
+              const rawCleared = Number(h.cleared_amount ?? h.amount ?? 0);
+              const rawAdjustment =
+                h.adjustment_amount !== undefined &&
+                h.adjustment_amount !== null &&
+                h.adjustment_amount !== "" &&
+                !Number.isNaN(Number(h.adjustment_amount))
+                  ? Math.abs(Number(h.adjustment_amount))
+                  : null;
+
+              let displayAmount = Number.isNaN(rawCleared) ? 0 : rawCleared;
+              if (displayAmount === 0) {
+                if (isPurchaseReturn) {
+                  displayAmount = rawAdjustment && rawAdjustment > 0 ? rawAdjustment : parseAdjustmentFromNotes(notesStr);
+                } else if (isOutstandingIncrease || isCancelled) {
+                  displayAmount = rawAdjustment !== null ? rawAdjustment : parseAdjustmentFromNotes(notesStr);
+                }
+              }
+
+              return {
+                notesStr,
+                isCancelled,
+                isPurchaseReturn,
+                isPaymentReduced,
+                isInitialCreated,
+                isOutstandingIncrease,
+                displayAmount,
+              };
+            };
+
             const entryBalanceMap = (() => {
               const sorted = [...clearedHistory].sort((a, b) => {
                 const tA = new Date(a.created_at || a.date || 0).getTime();
@@ -818,33 +905,31 @@ export default function SupplierDetail() {
 
               sorted.forEach((h) => {
                 const invKey = String(h.reference_no || h.invoice_no || h.ref_no || h.entity_id || '').trim().toLowerCase();
-                const isInitialCreated = h.type === 'INCREMENT' || 
-                                         String(h.notes || '').toLowerCase().includes('created') ||
-                                         Number(h.cleared_amount ?? h.amount ?? 0) === 0;
+                const meta = getLedgerEntryMeta(h);
 
-                let displayAmount = Number(h.cleared_amount ?? h.amount ?? 0);
-                const isPurchaseReturn = h.type === 'PURCHASE_RETURN' || h.type === 'REFUND' || h.type === 'REFUNDED' || 
-                                         h.entity_name?.toLowerCase().includes('return') || h.notes?.toLowerCase().includes('refund');
-                if (displayAmount === 0 && isPurchaseReturn && h.notes) {
-                  const match = h.notes.match(/Refund amount:\s*([0-9.]+)/i);
-                  if (match && match[1]) displayAmount = parseFloat(match[1]) || 0;
-                }
+                const hasAuthoritativeOutstanding =
+                  h.outstanding_amount !== undefined &&
+                  h.outstanding_amount !== null &&
+                  h.outstanding_amount !== '' &&
+                  !Number.isNaN(Number(h.outstanding_amount));
 
                 let rowInvOutstanding = 0;
-                if (invKey) {
-                  let currentBalance = runningInvBalance.get(invKey);
-                  if (currentBalance === undefined) {
-                    currentBalance = Number(h.outstanding_amount ?? 0);
+                if (hasAuthoritativeOutstanding) {
+                  // Backend h.outstanding_amount is already the post-transaction remaining balance of that invoice
+                  rowInvOutstanding = Number(h.outstanding_amount);
+                  if (invKey) {
+                    runningInvBalance.set(invKey, rowInvOutstanding);
                   }
-                  if (isInitialCreated) {
-                    rowInvOutstanding = currentBalance;
+                } else if (invKey) {
+                  const prev = runningInvBalance.get(invKey) ?? 0;
+                  if (meta.isInitialCreated) {
+                    rowInvOutstanding = prev;
+                  } else if (meta.isOutstandingIncrease) {
+                    rowInvOutstanding = prev + meta.displayAmount;
                   } else {
-                    currentBalance = Math.max(0, currentBalance - displayAmount);
-                    rowInvOutstanding = currentBalance;
+                    rowInvOutstanding = Math.max(0, prev - meta.displayAmount);
                   }
-                  runningInvBalance.set(invKey, currentBalance);
-                } else {
-                  rowInvOutstanding = Number(h.outstanding_amount ?? 0);
+                  runningInvBalance.set(invKey, rowInvOutstanding);
                 }
 
                 balanceMap.set(h, rowInvOutstanding);
@@ -863,11 +948,27 @@ export default function SupplierDetail() {
               const method = String(h.payment_method || h.method || "").toLowerCase();
               const amount = String(h.cleared_amount ?? h.amount ?? "").toLowerCase();
 
-              const isRet = h.type === 'PURCHASE_RETURN' || h.type === 'REFUND' || h.type === 'REFUNDED' || h.entity_name?.toLowerCase().includes('return') || h.notes?.toLowerCase().includes('refund') || h.notes?.toLowerCase().includes('return') || h.payment_method?.toLowerCase() === 'adjusted';
-              const retLabel = isRet ? getReturnTypeLabel(h).toLowerCase() : "";
-              const labelMatches = isRet && (retLabel.includes(q) || ("refunded".includes(q) && retLabel === "refunded") || ("adjusted".includes(q) && retLabel === "adjusted"));
+              const meta = getLedgerEntryMeta(h);
+              const retLabel = meta.isPurchaseReturn ? getReturnTypeLabel(h).toLowerCase() : "";
+              const badgeSearchText = meta.isCancelled
+                ? "cancelled canceled"
+                : meta.isOutstandingIncrease
+                ? (meta.isPaymentReduced ? "payment reduced debit" : "debit")
+                : retLabel;
+              const labelMatches =
+                badgeSearchText.includes(q) ||
+                (meta.isPurchaseReturn &&
+                  (("refunded".includes(q) && retLabel === "refunded") ||
+                    ("adjusted".includes(q) && retLabel === "adjusted")));
 
-              return refOrInvoice.includes(q) || notes.includes(q) || method.includes(q) || amount.includes(q) || labelMatches;
+              return (
+                refOrInvoice.includes(q) ||
+                notes.includes(q) ||
+                method.includes(q) ||
+                amount.includes(q) ||
+                String(meta.displayAmount).includes(q) ||
+                labelMatches
+              );
             });
 
             return (
@@ -908,29 +1009,26 @@ export default function SupplierDetail() {
                           </td></tr>
                         ) : (
                           filteredHistory.map((h, i) => {
-                          const isPurchaseReturn = h.type === 'PURCHASE_RETURN' || 
-                                                   h.type === 'REFUND' || 
-                                                   h.type === 'REFUNDED' || 
-                                                   h.entity_name?.toLowerCase().includes('return') || 
-                                                   h.entity_name?.toLowerCase().includes('refund') || 
-                                                   h.notes?.toLowerCase().includes('purchase return') || 
-                                                   h.notes?.toLowerCase().includes('refund') ||
-                                                   h.payment_method?.toLowerCase().includes('return') ||
-                                                   h.payment_method?.toLowerCase().includes('refund') ||
-                                                   h.payment_method?.toLowerCase() === 'adjusted';
+                          const {
+                            isCancelled,
+                            isPurchaseReturn,
+                            isPaymentReduced,
+                            isOutstandingIncrease,
+                            displayAmount,
+                          } = getLedgerEntryMeta(h);
 
                           const returnType = isPurchaseReturn ? getReturnTypeLabel(h) : null;
                           const isAdjusted = returnType === "ADJUSTED";
-                          
-                          let displayAmount = Number(h.cleared_amount ?? h.amount ?? 0);
-                          if (displayAmount === 0 && isPurchaseReturn && h.notes) {
-                            const match = h.notes.match(/Refund amount:\s*([0-9.]+)/i);
-                            if (match && match[1]) {
-                              displayAmount = parseFloat(match[1]) || 0;
-                            }
-                          }
 
-                          let displayNotes = h.notes || (isPurchaseReturn ? (isAdjusted ? 'Adjusted against outstanding' : 'Supplier refund') : '—');
+                          let displayNotes = h.notes || (
+                            isCancelled
+                              ? 'Cancelled purchase'
+                              : isPurchaseReturn
+                              ? (isAdjusted ? 'Adjusted against outstanding' : 'Supplier refund')
+                              : isOutstandingIncrease
+                              ? (isPaymentReduced ? 'Payment reduced' : 'Outstanding debit')
+                              : '—'
+                          );
                           if (displayNotes) {
                             displayNotes = displayNotes.replace(/([0-9]+\.[0-9]+)/g, (match: string) => {
                               const parsed = parseFloat(match);
@@ -947,8 +1045,18 @@ export default function SupplierDetail() {
                                 {h.reference_no || h.invoice_no || h.ref_no || h.entity_id || "—"}
                               </td>
                               <td className="px-4 py-3 text-sm font-black whitespace-nowrap">
-                                <span className={isPurchaseReturn ? 'text-emerald-600 font-bold' : 'text-rose-600 font-bold'}>
-                                  {isPurchaseReturn ? '+ ' : ''}₹{displayAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                <span
+                                  className={
+                                    isCancelled
+                                      ? 'text-slate-600 font-bold'
+                                      : isOutstandingIncrease
+                                      ? 'text-amber-600 font-bold'
+                                      : isPurchaseReturn
+                                      ? 'text-emerald-600 font-bold'
+                                      : 'text-rose-600 font-bold'
+                                  }
+                                >
+                                  {isPurchaseReturn || isOutstandingIncrease ? '+ ' : ''}₹{displayAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                 </span>
                               </td>
                               <td className="px-4 py-3 text-sm text-slate-700 font-bold whitespace-nowrap">
@@ -961,7 +1069,15 @@ export default function SupplierDetail() {
                                 ).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                               </td>
                               <td className="px-4 py-3 whitespace-nowrap">
-                                {isPurchaseReturn ? (
+                                {isCancelled ? (
+                                  <span className="text-[11px] font-black px-2.5 py-1 rounded-md uppercase tracking-wider flex items-center w-fit bg-slate-100 text-slate-700 border border-slate-200">
+                                    Cancelled
+                                  </span>
+                                ) : isOutstandingIncrease ? (
+                                  <span className="text-[11px] font-black px-2.5 py-1 rounded-md uppercase tracking-wider flex items-center w-fit bg-amber-50 text-amber-700 border border-amber-200">
+                                    {isPaymentReduced ? "Payment Reduced" : "Debit"}
+                                  </span>
+                                ) : isPurchaseReturn ? (
                                   <span className={`text-[11px] font-black px-2.5 py-1 rounded-md uppercase tracking-wider flex items-center w-fit ${
                                     isAdjusted ? 'bg-amber-50 text-amber-700 border border-amber-200' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                                   }`}>

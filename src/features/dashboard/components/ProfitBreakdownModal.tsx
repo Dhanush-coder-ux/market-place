@@ -25,6 +25,12 @@ export interface ProfitBreakdownModalProps {
   initialGrossProfit?: number;
   initialSellingPrice?: number;
   initialPurchaseCost?: number;
+  receivedAmount?: number;
+  customerOutstanding?: number;
+  totalExchangedAmount?: number;
+  totalReplacementAmount?: number;
+  exchangeNetDiff?: number;
+  exchangedOrdersCount?: number;
 }
 
 export const ProfitBreakdownModal: React.FC<ProfitBreakdownModalProps> = ({
@@ -45,6 +51,12 @@ export const ProfitBreakdownModal: React.FC<ProfitBreakdownModalProps> = ({
   initialGrossProfit,
   initialSellingPrice,
   initialPurchaseCost,
+  receivedAmount,
+  customerOutstanding,
+  totalExchangedAmount = 0,
+  totalReplacementAmount = 0,
+  exchangeNetDiff = 0,
+  exchangedOrdersCount = 0,
 }) => {
   if (!isOpen) return null;
 
@@ -56,6 +68,8 @@ export const ProfitBreakdownModal: React.FC<ProfitBreakdownModalProps> = ({
   const displayInitialSelling = initialSellingPrice ?? sellingPrice;
   const displayInitialPurchase = initialPurchaseCost ?? purchaseCost;
   const hasReturns = salesReturnedProfit > 0;
+  const hasExchanges = exchangedOrdersCount > 0 || totalExchangedAmount > 0 || totalReplacementAmount > 0;
+  const hasCollections = receivedAmount !== undefined || customerOutstanding !== undefined;
 
   return (
     <div
@@ -287,7 +301,9 @@ export const ProfitBreakdownModal: React.FC<ProfitBreakdownModalProps> = ({
                           </span>
                         </div>
                         <div className="text-[11px] text-emerald-800 mt-0.5">
-                          {transportCharges > 0 ? "True cash profit (Gross Margin − Returns − Transport)" : "True cash profit (Gross Margin − Returns)"}
+                          {transportCharges > 0
+                            ? "Net profit — includes cash & credit sales (Gross Margin − Returns − Transport)"
+                            : "Net profit — includes cash & credit sales (Gross Margin − Returns)"}
                         </div>
                       </div>
                       <span className="text-lg font-bold text-emerald-700 tabular-nums">
@@ -351,7 +367,9 @@ export const ProfitBreakdownModal: React.FC<ProfitBreakdownModalProps> = ({
                           </span>
                         </div>
                         <div className="text-[11px] text-emerald-800 mt-0.5">
-                          {transportCharges > 0 ? "True cash profit (Selling Price − Purchase Cost − Transport)" : "True cash profit (Selling Price − Purchase Cost)"}
+                          {transportCharges > 0
+                            ? "Net profit — includes cash & credit sales (Selling Price − Purchase Cost − Transport)"
+                            : "Net profit — includes cash & credit sales (Selling Price − Purchase Cost)"}
                         </div>
                       </div>
                       <span className="text-lg font-bold text-emerald-700 tabular-nums">
@@ -471,7 +489,9 @@ export const ProfitBreakdownModal: React.FC<ProfitBreakdownModalProps> = ({
                           </span>
                         </div>
                         <div className="text-[11px] text-emerald-800 mt-0.5">
-                          {transportCharges > 0 ? "Actual profit in hand after GST remittance and transport" : "Actual profit in hand after GST remittance"}
+                          {transportCharges > 0
+                            ? "Net profit — includes cash & credit sales after GST remittance and transport"
+                            : "Net profit — includes cash & credit sales after GST remittance"}
                         </div>
                       </div>
                       <span className="text-lg font-bold text-emerald-700 tabular-nums">
@@ -587,7 +607,9 @@ export const ProfitBreakdownModal: React.FC<ProfitBreakdownModalProps> = ({
                           </span>
                         </div>
                         <div className="text-[11px] text-emerald-800 mt-0.5">
-                          {transportCharges > 0 ? "Actual profit in hand after GST remittance and transport" : "Actual profit in hand after GST remittance"}
+                          {transportCharges > 0
+                            ? "Net profit — includes cash & credit sales after GST remittance and transport"
+                            : "Net profit — includes cash & credit sales after GST remittance"}
                         </div>
                       </div>
                       <span className="text-lg font-bold text-emerald-700 tabular-nums">
@@ -599,6 +621,48 @@ export const ProfitBreakdownModal: React.FC<ProfitBreakdownModalProps> = ({
               )}
             </div>
           </div>
+
+          {/* Exchanges & Collections Context (Accrual Cash vs Credit) */}
+          {(hasExchanges || hasCollections) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {hasCollections && (
+                <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50/60 space-y-1.5 text-xs">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    Collections (Cash vs Credit)
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-emerald-700 font-medium">Received (Cash/UPI/Card/Bank):</span>
+                    <span className="font-semibold text-emerald-700 tabular-nums">{fmt(receivedAmount ?? 0)}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-amber-700 font-medium">Credit / Outstanding:</span>
+                    <span className="font-semibold text-amber-700 tabular-nums">{fmt(customerOutstanding ?? 0)}</span>
+                  </div>
+                </div>
+              )}
+              {hasExchanges && (
+                <div className="border border-blue-200/80 rounded-xl p-3.5 bg-blue-50/40 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700">
+                      Exchanges ({exchangedOrdersCount})
+                    </span>
+                    <span className="text-[11px] font-semibold text-blue-700 tabular-nums">
+                      {exchangeNetDiff > 0 ? "+" : exchangeNetDiff < 0 ? "−" : ""}
+                      {fmt(Math.abs(exchangeNetDiff))} net
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Exchanged / Returned Value:</span>
+                    <span className="font-semibold text-slate-800 tabular-nums">{fmt(totalExchangedAmount)}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Replacement Value:</span>
+                    <span className="font-semibold text-blue-700 tabular-nums">{fmt(totalReplacementAmount)}</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Educational Note Box */}
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs text-slate-600 space-y-2">

@@ -29,6 +29,7 @@ import { ReusableSelect } from "@/components/ui/ReusableSelect";
 import { AntBadge } from "@/components/ui/AntBadge";
 import { PriceCell } from "@/components/common/PriceCell";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { getOutOfStockInactivationInfo, getOutOfStockBadgeClass } from "@/utils/outOfStockStatus";
 
 // --- Helpers (logic unchanged) ---
 const formatCurrency = (amount?: any) => {
@@ -462,6 +463,7 @@ const ProductRow = React.memo(
     const isExpandable = hasVariants || hasBatches || hasSerials;
 
     let computedStock = calculateProductStock(p);
+    const oosInfo = getOutOfStockInactivationInfo(p, computedStock <= 0);
 
     let computedSellPrice = p.pricing_infos?.sell_price ?? (p as any).sell_price ?? (p as any).selling_price ?? (p as any).datas?.sell_price ?? (p as any).datas?.selling_price;
     let computedBuyPrice = p.pricing_infos?.buy_price ?? (p as any).buy_price ?? (p as any).cost_to_make ?? (p as any).cost_price ?? (p as any).raw_buy_price ?? (p as any).pricing_infos?.cost_price ?? (p as any).datas?.buy_price ?? (p as any).datas?.cost_to_make ?? (p as any).datas?.cost_price ?? (p as any).additional_infos?.buy_price ?? (p as any).additional_infos?.cost_to_make;
@@ -617,6 +619,29 @@ const ProductRow = React.memo(
                       >
                         +{remainingBadges}
                       </button>
+                    )}
+                    {p.is_active === false ? (
+                      <span
+                        title={oosInfo.tooltipText ?? undefined}
+                        className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold border leading-none ${
+                          oosInfo.isAutoInactivated
+                            ? "bg-rose-50 text-rose-700 border-rose-200"
+                            : "bg-slate-100 text-slate-600 border-slate-200"
+                        }`}
+                      >
+                        {oosInfo.isAutoInactivated ? "Auto-Inactive (90d Out of Stock)" : "Inactive"}
+                      </span>
+                    ) : (
+                      oosInfo.isTracked &&
+                      computedStock <= 0 &&
+                      oosInfo.shortBadgeLabel && (
+                        <span
+                          title={oosInfo.tooltipText ?? undefined}
+                          className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold border leading-none ${getOutOfStockBadgeClass(oosInfo)}`}
+                        >
+                          {oosInfo.shortBadgeLabel}
+                        </span>
+                      )
                     )}
                   </div>
                 </div>
@@ -1776,7 +1801,7 @@ const ProductInfos = () => {
             icon={Package}
             label="Inactive Products"
             value={summaryStats.inactive.toString()}
-            subValue="disabled items"
+            subValue="disabled / 90d out-of-stock"
             iconBg="bg-slate-100"
             iconColor="text-slate-600"
             onClick={() => setActiveKpi(prev => prev === "Inactive Products" ? "All Products" : "Inactive Products")}
@@ -1987,6 +2012,7 @@ const ProductInfos = () => {
                 const sellPrice = p.pricing_infos?.sell_price ?? pDatas.sell_price ?? p.sell_price;
                 const buyPrice = p.pricing_infos?.buy_price ?? pDatas.buy_price ?? p.buy_price;
                 const stockQty = calculateProductStock(p);
+                const oosInfo = getOutOfStockInactivationInfo(p, stockQty <= 0);
                 const isUntracked = p.have_tracking === false || p.track_stock === false || p.is_stock_tracked === false || p.type === "service";
                 const variantsCount = Array.isArray(p.variant_infos || p.variants) ? (p.variant_infos || p.variants).filter((v: any) => v && v.id !== null).length : 0;
                 const isSelected = selectedProducts.has(p.id);
@@ -2017,11 +2043,32 @@ const ProductInfos = () => {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-start justify-between gap-2">
                         <p className="text-[13px] font-bold text-slate-900 leading-snug line-clamp-2">{p.name || "Unnamed Product"}</p>
-                        <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          p.is_active === false ? "bg-slate-100 text-slate-500" : "bg-emerald-50 text-emerald-700"
-                        }`}>
-                          {p.is_active === false ? "Inactive" : "Active"}
-                        </span>
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <span
+                            title={p.is_active === false ? (oosInfo.tooltipText ?? undefined) : undefined}
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              p.is_active === false
+                                ? oosInfo.isAutoInactivated
+                                  ? "bg-rose-50 text-rose-700 border-rose-200"
+                                  : "bg-slate-100 text-slate-600 border-slate-200"
+                                : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            }`}
+                          >
+                            {p.is_active === false
+                              ? oosInfo.isAutoInactivated
+                                ? "Auto-Inactive (90d Out of Stock)"
+                                : "Inactive"
+                              : "Active"}
+                          </span>
+                          {p.is_active !== false && oosInfo.isTracked && stockQty <= 0 && oosInfo.shortBadgeLabel && (
+                            <span
+                              title={oosInfo.tooltipText ?? undefined}
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border leading-none ${getOutOfStockBadgeClass(oosInfo)}`}
+                            >
+                              {oosInfo.shortBadgeLabel}
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-slate-500">
                         {(p.ui_id || p.sku) && (

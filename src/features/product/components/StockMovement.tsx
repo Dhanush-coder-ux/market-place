@@ -91,8 +91,17 @@ const StockMovementTab = ({ inventoryId, product }: StockMovementTabProps) => {
 
         rawData.forEach((a: any) => {
           const mType = a.movement_type || "";
+          const upperType = mType.toUpperCase();
           let displayType = mType || "Adjustment";
-          if (mType) {
+          if (upperType.includes("EXCHANGE")) {
+            if (upperType.includes("ONLINE_SALES_EXCHANGE") || upperType.includes("ONLINE_EXCHANGE_RETURN")) {
+              displayType = "Online Sales Exchange";
+            } else if (upperType.includes("ONLINE_EXCHANGE")) {
+              displayType = "Online Exchange";
+            } else {
+              displayType = "Sales Exchange";
+            }
+          } else if (mType) {
             displayType = mType.split('_').map((word: string) => {
               if (word.toUpperCase() === 'PO') return 'PO';
               return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
@@ -105,9 +114,10 @@ const StockMovementTab = ({ inventoryId, product }: StockMovementTabProps) => {
           }
 
           let source = "stock";
-          if (mType.includes("PURCHASE") || mType === "DIRECT" || mType.includes("PO_")) { source = "purchase"; }
-          else if (mType.includes("RETURN")) { source = "return"; }
-          else if (mType.includes("SALES")) { source = "sales"; }
+          if (upperType.includes("PURCHASE") || upperType === "DIRECT" || upperType.includes("PO_")) { source = "purchase"; }
+          else if (upperType.includes("EXCHANGE")) { source = "exchange"; }
+          else if (upperType.includes("RETURN")) { source = "return"; }
+          else if (upperType.includes("SALES")) { source = "sales"; }
 
           const sid = a.supplier_id || a.datas?.supplier_id || a.reference_id;
           let finalDesc = a.description || `Stock ${displayType}`;
@@ -214,7 +224,16 @@ const StockMovementTab = ({ inventoryId, product }: StockMovementTabProps) => {
 
           if (productsList.length > 0) {
             const matchedProduct = products.find((prod: any) => product && product.name && prod.name && prod.name.trim().toLowerCase() === product.name.trim().toLowerCase());
-            const isDecrement = (matchedProduct || products[0])?.type === 'DECREMENT' || source === 'sales';
+            const matchedProd = matchedProduct || products[0];
+            const prodType = String(matchedProd?.type || a.type || "").toUpperCase();
+            const rawQtyChange = matchedProd?.quantity_change ?? matchedProd?.stock_infos?.stocks ?? matchedProd?.stocks_adjusted ?? matchedProd?.stocks;
+            const isDecrement = prodType === "DECREMENT"
+              ? true
+              : prodType === "INCREMENT"
+                ? false
+                : source === "exchange"
+                  ? Number(rawQtyChange ?? 0) < 0
+                  : source === "sales";
             const firstItem = productsList[0];
             rows.push({
               id: a.stock_movement_id || a.id || a.movement_id || a.adjustment_id || a._id,

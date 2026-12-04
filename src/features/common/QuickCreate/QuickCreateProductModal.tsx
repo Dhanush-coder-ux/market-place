@@ -202,6 +202,7 @@ export const QuickCreateProductModal: React.FC<QuickCreateProductModalProps> = (
   source,
 }) => {
   const shouldHideBuyPrice = hideBuyPrice || fromPurchase || source === "purchase";
+  const isPurchaseFlow = Boolean(fromPurchase || source === "purchase");
   const { postData, getLastError } = useApi();
   const { showToast, showError, showSuccess } = useToast();
   const [submitting, setSubmitting] = useState(false);
@@ -515,7 +516,7 @@ export const QuickCreateProductModal: React.FC<QuickCreateProductModalProps> = (
         if (!form.sell_price || Number(form.sell_price) <= 0) return false;
         if (form.serial_tracking && simpleSerials.length !== stock) return false;
       }
-      if (!form.has_variants && form.batch_tracking) {
+      if (!form.has_variants && form.batch_tracking && !isPurchaseFlow) {
         if (batches.length === 0) return false;
         for (const b of batches) {
           if (!b.name.trim()) return false;
@@ -546,11 +547,11 @@ export const QuickCreateProductModal: React.FC<QuickCreateProductModalProps> = (
         if (!sellPrice || Number(sellPrice) <= 0) return false;
         if (combo.mrp && Number(sellPrice) > Number(combo.mrp)) return false;
         if (form.serial_tracking && (combo.serial_numbers || []).length !== stock) return false;
-        if (form.batch_tracking && !combo.batch?.name?.trim()) return false;
+        if (form.batch_tracking && !isPurchaseFlow && !combo.batch?.name?.trim()) return false;
       }
     }
     return true;
-  }, [form.has_variants, isInitialStockActive, form.serial_tracking, form.batch_tracking, form.buy_price, form.sell_price, form.mrp, combinations]);
+  }, [form.has_variants, isInitialStockActive, isPurchaseFlow, form.serial_tracking, form.batch_tracking, form.buy_price, form.sell_price, form.mrp, combinations]);
 
   const handleBeforeNext = (stepIdx: number): boolean => {
     if (stepIdx === 0) {
@@ -595,7 +596,7 @@ export const QuickCreateProductModal: React.FC<QuickCreateProductModalProps> = (
             return false;
           }
         }
-        if (!form.has_variants && form.batch_tracking) {
+        if (!form.has_variants && form.batch_tracking && !isPurchaseFlow) {
           if (batches.length === 0) {
             showToast("At least one batch is required", "error");
             return false;
@@ -665,7 +666,7 @@ export const QuickCreateProductModal: React.FC<QuickCreateProductModalProps> = (
               showToast(`Please enter all ${stock} ${config.serialLabel || "serial number"}s for variant "${varLabel}"`, "error");
               return false;
             }
-            if (form.batch_tracking) {
+            if (form.batch_tracking && !isPurchaseFlow) {
               if (!combo.batch?.name?.trim()) {
                 showToast(`Please provide a Batch Number for variant "${varLabel}"`, "error");
                 return false;
@@ -949,7 +950,7 @@ export const QuickCreateProductModal: React.FC<QuickCreateProductModalProps> = (
               <Switch checked={form.batch_tracking} onCheckedChange={(val) => setForm(f => ({ ...f, batch_tracking: val }))} />
             </div>
 
-            {form.batch_tracking && !form.has_variants && (
+            {form.batch_tracking && !form.has_variants && !isPurchaseFlow && (
               <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/40 space-y-3">
                 <div className="flex items-center justify-between">
                   <div>
@@ -1128,6 +1129,12 @@ export const QuickCreateProductModal: React.FC<QuickCreateProductModalProps> = (
               </div>
             )}
 
+            {form.batch_tracking && isPurchaseFlow && (
+              <div className="px-3.5 py-2.5 rounded-lg border border-amber-200/80 bg-amber-50/40 text-[11px] font-medium text-amber-800">
+                Batch tracking will be enabled for this product — batch number and dates can be entered directly on the purchase item row.
+              </div>
+            )}
+
             <div className="flex items-center justify-between p-3 md:p-4 rounded-lg border border-slate-100 bg-slate-50/50">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-lg bg-white flex items-center justify-center text-emerald-600 shadow-sm border border-slate-100">
@@ -1187,7 +1194,7 @@ export const QuickCreateProductModal: React.FC<QuickCreateProductModalProps> = (
                     onChange={setCombinations}
                     trackStock={false}
                     showOpeningStock={isInitialStockActive}
-                    hasBatch={form.batch_tracking}
+                    hasBatch={form.batch_tracking && !isPurchaseFlow}
                     hasSerial={form.serial_tracking}
                     serialLabel={config.serialLabel || "Serial Number"}
                     baseMrp={form.mrp ? Number(form.mrp) : undefined}
@@ -1311,7 +1318,7 @@ export const QuickCreateProductModal: React.FC<QuickCreateProductModalProps> = (
             </div>
           )}
 
-          {!form.has_variants && form.batch_tracking && batches.length > 0 && (
+          {!form.has_variants && form.batch_tracking && !isPurchaseFlow && batches.length > 0 && (
             <div className="bg-white rounded-lg border border-slate-200 shadow-xs overflow-hidden">
               <div className="px-5 py-3 bg-slate-50/50 border-b border-slate-100 flex items-center justify-between">
                 <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Batch Summary</h3>
@@ -1484,13 +1491,13 @@ export const QuickCreateProductModal: React.FC<QuickCreateProductModalProps> = (
       }
     }
 
-    if (form.batch_tracking && !form.has_variants) {
+    if (form.batch_tracking && !form.has_variants && !isPurchaseFlow) {
       if (batches.some(b => !b.name.trim())) {
         return showToast("Please provide a Batch Number for each batch", "error");
       }
     }
 
-    if (form.has_variants && form.batch_tracking) {
+    if (form.has_variants && form.batch_tracking && !isPurchaseFlow) {
       for (const combo of combinations.filter(c => c.active)) {
         if (combo.stock && Number(combo.stock) > 0 && !combo.batch?.name?.trim()) {
           const varLabel = Object.values(combo.attributes).join(" / ") || "variant";
@@ -1514,7 +1521,7 @@ export const QuickCreateProductModal: React.FC<QuickCreateProductModalProps> = (
         }
       }
 
-      if (!form.has_variants && form.batch_tracking) {
+      if (!form.has_variants && form.batch_tracking && !isPurchaseFlow) {
         if (batches.length === 0) {
           return showToast("At least one batch is required", "error");
         }
@@ -1558,7 +1565,7 @@ export const QuickCreateProductModal: React.FC<QuickCreateProductModalProps> = (
           if (!cSell || cSell <= 0) {
             return showToast(`Sell price is mandatory and must be greater than 0 for variant "${varLabel}".`, "error");
           }
-          if (form.batch_tracking && !combo.batch?.name?.trim()) {
+          if (form.batch_tracking && !isPurchaseFlow && !combo.batch?.name?.trim()) {
             return showToast(`Please provide a Batch Number for variant "${varLabel}"`, "error");
           }
         }
@@ -1626,7 +1633,7 @@ export const QuickCreateProductModal: React.FC<QuickCreateProductModalProps> = (
           }
         }
 
-        if (form.batch_tracking) {
+        if (form.batch_tracking && !isPurchaseFlow) {
           if (combo.batches && combo.batches.length > 0) {
             vData.batches = combo.batches.map(b => ({
               name: b.name.trim(),
@@ -1718,7 +1725,7 @@ export const QuickCreateProductModal: React.FC<QuickCreateProductModalProps> = (
         }
       }
 
-      if (!form.has_variants && form.batch_tracking) {
+      if (!form.has_variants && form.batch_tracking && !isPurchaseFlow) {
         const validBatches = batches.filter(b => b.name.trim()).map(b => ({
           name: b.name.trim(),
           manufacturing_date: b.manufacturing_date || undefined,
@@ -1771,6 +1778,14 @@ export const QuickCreateProductModal: React.FC<QuickCreateProductModalProps> = (
         if (form.gst) {
           createdProduct.gst = form.gst;
         }
+        createdProduct.has_batch = Boolean(form.batch_tracking);
+        createdProduct.has_serialno = Boolean(form.serial_tracking);
+        createdProduct.type_infos = {
+          ...(createdProduct.type_infos || {}),
+          has_variant: Boolean(form.has_variants),
+          has_batch: Boolean(form.batch_tracking),
+          has_serialno: Boolean(form.serial_tracking),
+        };
 
         onSuccess(createdProduct);
         onClose();

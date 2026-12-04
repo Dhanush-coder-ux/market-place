@@ -1,10 +1,10 @@
 /**
  * inventQ Progressive Web App (PWA) Service Worker
- * Version: 2.5.8
+ * Version: 2.5.9
  * Enables desktop/mobile installation, offline shell caching, and version updates.
  */
 
-const CACHE_VERSION = 'v2.5.8';
+const CACHE_VERSION = 'v2.5.9';
 const CACHE_NAME = `inventq-pwa-${CACHE_VERSION}`;
 
 const ASSETS_TO_CACHE = [
@@ -73,9 +73,13 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first with cache fallback
+  // Network-first (bypassing browser HTTP cache for HTML navigations) with cache fallback
+  const fetchReq = event.request.mode === 'navigate'
+    ? new Request(event.request, { cache: 'no-store' })
+    : event.request;
+
   event.respondWith(
-    fetch(event.request)
+    fetch(fetchReq)
       .then((response) => {
         if (response && response.status === 200 && response.type === 'basic') {
           const responseToCache = response.clone();

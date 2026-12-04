@@ -36,7 +36,7 @@ import { useInfiniteScroll } from "@/hooks/useInfiniteScroll";
 import SkeletonLoader from "@/components/common/SkeletonLoader";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { GradientButton, SearchBar, Button } from "@/components/ui";
-import { PaginationFooter, PaginationCountPill } from "@/components/common/PaginationFooter";
+import { PaginationFooter } from "@/components/common/PaginationFooter";
 import { SupplierRecordPaymentModal } from "@/features/supplier/components/SupplierRecordPaymentModal";
 import { PurchaseReturnDialog } from "./PurchaseDetail";
 
@@ -1041,10 +1041,11 @@ const PurchaseHistory = () => {
   const [refreshKey, setRefreshKey] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [suppliersList, setSuppliersList] = useState<{ id: string; name: string }[]>([]);
-  const [summaryStats, setSummaryStats] = useState<{ total: number; outstanding: number; returns: number }>({
+  const [summaryStats, setSummaryStats] = useState<{ total: number; outstanding: number; returns: number; canceled: number }>({
     total: 0,
     outstanding: 0,
     returns: 0,
+    canceled: 0,
   });
 
   const handleRefresh = useCallback(() => {
@@ -1068,15 +1069,18 @@ const PurchaseHistory = () => {
     purchase.getPurchasesByShop(localStorage.getItem('shop_id') || SHOP_ID, {
       view: "PURCHASE_VIEW",
       limit: "100",
-      offset: "1"
+      offset: "1",
+      include_meta: "true"
     }).then((res) => {
       if (res) {
         const itemsRaw = Array.isArray(res?.data) ? res.data : (res?.data?.purchases ?? res?.data?.datas ?? []);
         const parsedItems = itemsRaw.map(toDisplayData);
-        const total = parsedItems.length;
-        const outstanding = parsedItems.filter((p: any) => (p.outstanding || 0) > 0).length;
+        const total = res?.data?.total_count ?? res?.data?.total ?? parsedItems.length;
+        const isCanceled = (p: any) => ["CANCELED", "CANCELLED"].includes(String(p?.status || "").toUpperCase());
+        const outstanding = parsedItems.filter((p: any) => !isCanceled(p) && (p.outstanding || 0) > 0).length;
         const returns = parsedItems.filter((p: any) => p.returns && p.returns.length > 0).length;
-        setSummaryStats({ total, outstanding, returns });
+        const canceled = parsedItems.filter(isCanceled).length;
+        setSummaryStats({ total, outstanding, returns, canceled });
       }
     }).catch(() => {});
   }, [purchase, refreshKey]);
@@ -1295,6 +1299,9 @@ const PurchaseHistory = () => {
     if (filters.activeKpi === "Purchase Returns") {
       params.exclude_non_return = true;
     }
+    if (filters.activeKpi === "Purchase Canceled") {
+      params.status = "CANCELED";
+    }
 
     const res = await purchase.getPurchasesByShop(getShopId() || SHOP_ID, params);
 
@@ -1430,6 +1437,16 @@ const PurchaseHistory = () => {
               onClick={() => setActiveKpi(prev => prev === "Purchase Returns" ? "All Purchases" : "Purchase Returns")}
               className={activeKpi === "Purchase Returns" ? "ring-2 ring-rose-400 border-transparent shadow-sm" : ""}
             />
+            <StatCard
+              label="Purchase Canceled"
+              value={String(summaryStats.canceled)}
+              icon={<XCircle size={18} />}
+              iconBg="bg-slate-100"
+              iconColor="text-slate-600"
+              subValue="Canceled purchase orders"
+              onClick={() => setActiveKpi(prev => prev === "Purchase Canceled" ? "All Purchases" : "Purchase Canceled")}
+              className={activeKpi === "Purchase Canceled" ? "ring-2 ring-slate-400 border-transparent shadow-sm" : ""}
+            />
           </div>
         )}
 
@@ -1461,17 +1478,6 @@ const PurchaseHistory = () => {
           </Button>
 
           <div className="flex-1" />
-
-          {(!loading || items.length > 0) && (
-            <PaginationCountPill
-              loadedCount={items.length}
-              totalCount={Math.max(items.length, totalCount || items.length)}
-              filteredCount={filtered.length}
-              isFilteredNarrowed={filtered.length !== items.length}
-              itemLabel="purchases"
-              icon={<ReceiptText size={13} className="text-slate-500 shrink-0" />}
-            />
-          )}
 
           <ViewToggle current={viewMode} onChange={setViewMode} />
         </div>

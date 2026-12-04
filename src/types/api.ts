@@ -206,6 +206,9 @@ export interface InventoryRecord {
   has_batch: boolean;
   has_serialno: boolean;
   is_active?: boolean;
+  out_of_stock_since?: string | null;
+  auto_inactivated_at?: string | null;
+  inactivated_reason?: string | null;
   variants?: any[];
   batches?: any[];
 

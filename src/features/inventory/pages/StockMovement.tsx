@@ -28,7 +28,33 @@ import { PaginationFooter, PaginationCountPill } from "@/components/common/Pagin
 
 // ─── Types & Interfaces ──────────────────────────────────────────────────────
 
-export type MovementType = "OPENING" | "PURCHASE" | "PURCHASE_UPDATE" | "PURCHASE_CANCEL" | "SALES" | "TRANSFER" | "STOCK_ADJUSTMENT" | "PO_PURCHASE" | "PRODUCTION" | "SALE_RETURN";
+export type MovementType =
+  | "OPENING"
+  | "OPENING_STOCK"
+  | "PURCHASE"
+  | "PURCHASE_UPDATE"
+  | "PURCHASE_CANCEL"
+  | "PURCHASE_RETURN"
+  | "SALES"
+  | "ONLINE_SALES"
+  | "OFFLINE_SALES"
+  | "TRANSFER"
+  | "STOCK_ADJUSTMENT"
+  | "ADJUSTMENT"
+  | "PO_PURCHASE"
+  | "PRODUCTION"
+  | "SALE_RETURN"
+  | "SALES_RETURN"
+  | "ONLINE_SALES_RETURN"
+  | "OFFLINE_SALES_RETURN"
+  | "SALES_EXCHANGE"
+  | "OFFLINE_SALES_EXCHANGE"
+  | "ONLINE_SALES_EXCHANGE"
+  | "OFFLINE_EXCHANGE"
+  | "ONLINE_EXCHANGE"
+  | "OFFLINE_EXCHANGE_RETURN"
+  | "ONLINE_EXCHANGE_RETURN"
+  | "EXCHANGE";
 export type StatusType = "Completed" | "Pending";
 
 export interface Movement {
@@ -784,20 +810,6 @@ export default function StockMovementPage() {
       const finalType = mapType(a.movement_type || a.type || "");
       const dateStr = String(a.created_at || a.adjusted_date || a.date || a.updated_at || new Date().toISOString());
 
-      // Determine source/destination based on type
-      let source = "System";
-      let destination = "Warehouse";
-      if (finalType.includes("SALES")) {
-        source = finalType.includes("RETURN") ? "Customer" : "Warehouse";
-        destination = finalType.includes("RETURN") ? "Warehouse" : "Customer";
-      } else if (finalType.includes("PURCHASE") || finalType.includes("PO_")) {
-        source = "Supplier";
-        destination = "Warehouse";
-      } else if (finalType.includes("ADJUSTMENT")) {
-        source = "Stock";
-        destination = "Adjusted";
-      }
-
       const items: any[] = Array.isArray(a.products) ? a.products : (Array.isArray(a.items) ? a.items : []);
       const productsList = items.map((item: any) => {
         const isDecrement = item.type === "DECREMENT";
@@ -827,6 +839,26 @@ export default function StockMovementPage() {
           serial_numbers: Array.isArray(item.serial_numbers) ? item.serial_numbers : (Array.isArray(item.serial_info) ? item.serial_info : []),
         };
       });
+
+      // Determine source/destination based on type
+      let source = "System";
+      let destination = "Warehouse";
+      if (finalType.includes("EXCHANGE")) {
+        const firstDir = String(items[0]?.type || a.type || "").toUpperCase();
+        const firstQty = productsList[0]?.qty ?? 0;
+        const isInbound = firstDir === "INCREMENT" || (firstDir !== "DECREMENT" && firstQty >= 0);
+        source = isInbound ? "Customer" : "Warehouse";
+        destination = isInbound ? "Warehouse" : "Customer";
+      } else if (finalType.includes("SALES")) {
+        source = finalType.includes("RETURN") ? "Customer" : "Warehouse";
+        destination = finalType.includes("RETURN") ? "Warehouse" : "Customer";
+      } else if (finalType.includes("PURCHASE") || finalType.includes("PO_")) {
+        source = "Supplier";
+        destination = "Warehouse";
+      } else if (finalType.includes("ADJUSTMENT")) {
+        source = "Stock";
+        destination = "Adjusted";
+      }
 
       const firstItem = productsList[0] ?? { name: "—", sku: "", skuLabel: "ID", skuValue: "", qty: 0, stocks_before: 0, current_stock: 0, variant: "", batch: "", serial_numbers: [] };
       const smId = a.stock_movement_id || a.id;
@@ -1015,7 +1047,7 @@ export default function StockMovementPage() {
             iconBg="bg-emerald-50"
             iconColor="text-emerald-600"
             valueColor="text-emerald-600 font-bold"
-            subValue="Purchase, Opening Stock, Sales Return, Positive Adjustment"
+            subValue="Purchase, Opening Stock, Sales Return, Sales Exchange, Positive Adjustment"
             onClick={() => setDirectionFilter(prev => prev === "IN" ? "ALL" : "IN")}
             className={directionFilter === "IN" ? "ring-2 ring-emerald-500 border-emerald-400 bg-emerald-50/20" : "hover:border-emerald-200"}
           />

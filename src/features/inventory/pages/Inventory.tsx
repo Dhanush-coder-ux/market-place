@@ -45,6 +45,7 @@ import { ReusableSelect, SearchBar, Button } from "@/components/ui";
 import { PaginationFooter, PaginationCountPill } from "@/components/common/PaginationFooter";
 import { AntBadge } from "@/components/ui/AntBadge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { getOutOfStockInactivationInfo, getOutOfStockBadgeClass } from "@/utils/outOfStockStatus";
 // --- Types (unchanged) ---
 export interface VariantAttribute {
   [key: string]: string;
@@ -535,6 +536,8 @@ const ProductRow = React.memo(
     );
     const stockAnalysis = analyzeProductStock(item);
     const status = stockAnalysis.status;
+    const isOutOfStock = status.statusKey === "out_of_stock";
+    const outOfStockInfo = getOutOfStockInactivationInfo(item, isOutOfStock);
 
 
     const { totalSerials, totalBatches } = useMemo(() => {
@@ -872,9 +875,19 @@ const ProductRow = React.memo(
 
           {/* Status */}
           <td className="px-4 py-4">
-            <AntBadge variant={status.variant} type="pill" dot>
-              {status.label}
-            </AntBadge>
+            <div className="flex flex-col items-start gap-1">
+              <AntBadge variant={status.variant} type="pill" dot>
+                {status.label}
+              </AntBadge>
+              {isOutOfStock && outOfStockInfo.shortBadgeLabel && (
+                <span
+                  title={outOfStockInfo.tooltipText ?? undefined}
+                  className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border leading-none whitespace-nowrap ${getOutOfStockBadgeClass(outOfStockInfo)}`}
+                >
+                  {outOfStockInfo.shortBadgeLabel}
+                </span>
+              )}
+            </div>
           </td>
 
 
@@ -1413,11 +1426,32 @@ const InventoryPage = () => {
     limit: 100
   });
 
+  const [dismissOutOfStockBanner, setDismissOutOfStockBanner] = useState(false);
+
   const summaryStats = useMemo(() => ({
     available: stats?.available ?? stats?.total ?? 0,
     low: stats?.low ?? 0,
     outOfStock: stats?.out_of_stock ?? 0,
+    expiringSoonOutOfStock: (stats as any)?.expiring_soon_out_of_stock ?? 0,
   }), [stats]);
+
+  const outOfStockBannerInfo = useMemo(() => {
+    let loadedHasOutOfStock = false;
+    let loadedExpiringSoon = 0;
+    for (const item of inventory as any[]) {
+      const hasOos = analyzeProductStock(item).hasOutOfStock;
+      if (hasOos) {
+        loadedHasOutOfStock = true;
+        if (getOutOfStockInactivationInfo(item, true).isExpiringSoon) {
+          loadedExpiringSoon += 1;
+        }
+      }
+    }
+    return {
+      hasOutOfStock: summaryStats.outOfStock > 0 || loadedHasOutOfStock,
+      urgentCount: Math.max(summaryStats.expiringSoonOutOfStock, loadedExpiringSoon),
+    };
+  }, [inventory, summaryStats.outOfStock, summaryStats.expiringSoonOutOfStock]);
 
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== "undefined" ? !window.matchMedia("(min-width: 768px)").matches : false
@@ -1571,7 +1605,7 @@ const InventoryPage = () => {
             icon={AlertCircle}
             label="Out of Stock"
             value={summaryStats.outOfStock.toString()}
-            subValue="Zero stock only"
+            subValue="Zero stock · auto-inactive at 90d"
             iconBg="bg-red-50"
             iconColor="text-red-500"
             onClick={() => setStockStatus(prev => prev === "out_of_stock" ? "" : "out_of_stock")}
@@ -1755,6 +1789,40 @@ const InventoryPage = () => {
         </div>
       </RightSidebarFilter>
 
+      {/* 90-day out-of-stock auto-inactivation policy banner */}
+      {!dismissOutOfStockBanner && outOfStockBannerInfo.hasOutOfStock && (
+        <div
+          className={`flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg border text-[12px] font-medium mt-2 ${
+            outOfStockBannerInfo.urgentCount > 0
+              ? "bg-amber-50 border-amber-200 text-amber-900"
+              : "bg-slate-50 border-slate-200 text-slate-700"
+          }`}
+        >
+          <div className="flex items-center gap-2 flex-wrap">
+            <AlertTriangle
+              size={14}
+              className={outOfStockBannerInfo.urgentCount > 0 ? "text-amber-600 shrink-0" : "text-slate-500 shrink-0"}
+            />
+            <span>
+              Out-of-stock products automatically become Inactive after 90 days without restock.
+            </span>
+            {outOfStockBannerInfo.urgentCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 border border-rose-200">
+                {outOfStockBannerInfo.urgentCount} item{outOfStockBannerInfo.urgentCount === 1 ? "" : "s"} expiring soon (≤15d)
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setDismissOutOfStockBanner(true)}
+            aria-label="Dismiss out-of-stock policy notice"
+            className="text-slate-400 hover:text-slate-600 transition-colors p-1 rounded shrink-0"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {/* Main table card */}
       <div className="bg-white border border-slate-100 rounded-lg shadow-sm min-w-0 overflow-hidden flex flex-col flex-1 min-h-0 mt-2">
 
@@ -1801,6 +1869,7 @@ const InventoryPage = () => {
                   : stockAnalysis.hasLowStock
                   ? { label: "Low Stock", cls: "bg-amber-50 text-amber-700 border-amber-200" }
                   : { label: "In Stock", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" };
+                const oosInfo = getOutOfStockInactivationInfo(item, statusBadge.label === "Out of Stock");
                 const isSelected = selectedItems.has(item.id);
 
                 return (
@@ -1829,9 +1898,19 @@ const InventoryPage = () => {
                       <div className="min-w-0 flex-1">
                         <div className="flex items-start justify-between gap-2">
                           <p className="text-[13px] font-bold text-slate-900 leading-snug line-clamp-2">{item.name || "Unnamed Item"}</p>
-                          <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusBadge.cls}`}>
-                            {statusBadge.label}
-                          </span>
+                          <div className="flex flex-col items-end gap-1 shrink-0">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusBadge.cls}`}>
+                              {statusBadge.label}
+                            </span>
+                            {statusBadge.label === "Out of Stock" && oosInfo.shortBadgeLabel && (
+                              <span
+                                title={oosInfo.tooltipText ?? undefined}
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border leading-none ${getOutOfStockBadgeClass(oosInfo)}`}
+                              >
+                                {oosInfo.shortBadgeLabel}
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-slate-500">
                           {(itemAny.sku || itemAny.ui_id) && (

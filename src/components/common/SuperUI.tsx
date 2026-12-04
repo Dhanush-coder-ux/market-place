@@ -36,15 +36,32 @@ export function TypeBadge({ type, labelOverride, icon: Icon }: { type: string, l
   const t = type?.toUpperCase() || "ADJUSTMENT";
   let variant: any = "tx-adjustment";
   let label = "Adjustment";
+  let badgeClassName = "";
   
   if (t.includes("PURCHASE_RETURN") || t.includes("PURCHASE RETURN")) { variant = "tx-purchase-return"; label = "Purchase Return"; }
   else if (t.includes("PURCHASE_CANCEL") || t.includes("PURCHASE CANCEL")) { variant = "tx-purchase-return"; label = "Purchase Cancel"; }
   else if (t.includes("ONLINE_SALES_RETURN") || t.includes("ONLINE SALES RETURN") || t.includes("ONLINE_SALE_RETURN") || t.includes("ONLINE SALE RETURN")) { variant = "tx-sales-return"; label = "Online Return"; }
   else if (t.includes("SALES_RETURN") || t.includes("SALES RETURN") || t.includes("SALE_RETURN") || t.includes("SALE RETURN") || t.includes("OFFLINE_SALES_RETURN") || t.includes("OFFLINE SALES RETURN")) { variant = "tx-sales-return"; label = "Sales Return"; }
-  else if (t.includes("ONLINE_SALES_EXCHANGE") || t.includes("ONLINE SALES EXCHANGE")) { variant = "tx-sales"; label = "Online Sales Exchange"; }
-  else if (t.includes("OFFLINE_SALES_EXCHANGE") || t.includes("OFFLINE SALES EXCHANGE") || t.includes("SALES_EXCHANGE") || t.includes("SALES EXCHANGE")) { variant = "tx-sales"; label = "Sales Exchange"; }
-  else if (t.includes("ONLINE_EXCHANGE") || t.includes("ONLINE EXCHANGE")) { variant = "tx-sales"; label = "Online Exchange"; }
-  else if (t.includes("OFFLINE_EXCHANGE") || t.includes("OFFLINE EXCHANGE") || t.includes("EXCHANGE")) { variant = "tx-sales"; label = "Exchange"; }
+  else if (t.includes("ONLINE_SALES_EXCHANGE") || t.includes("ONLINE SALES EXCHANGE") || t.includes("ONLINE_EXCHANGE_RETURN") || t.includes("ONLINE EXCHANGE RETURN")) {
+    variant = "tx-sales-return";
+    label = "Online Sales Exchange";
+    badgeClassName = "bg-indigo-50! border-indigo-300! text-indigo-800!";
+  }
+  else if (t.includes("OFFLINE_SALES_EXCHANGE") || t.includes("OFFLINE SALES EXCHANGE") || t.includes("OFFLINE_EXCHANGE_RETURN") || t.includes("OFFLINE EXCHANGE RETURN") || t.includes("SALES_EXCHANGE") || t.includes("SALES EXCHANGE")) {
+    variant = "tx-sales-return";
+    label = "Sales Exchange";
+    badgeClassName = "bg-indigo-50! border-indigo-300! text-indigo-800!";
+  }
+  else if (t.includes("ONLINE_EXCHANGE") || t.includes("ONLINE EXCHANGE")) {
+    variant = "tx-sales-return";
+    label = "Online Exchange";
+    badgeClassName = "bg-indigo-50! border-indigo-300! text-indigo-800!";
+  }
+  else if (t.includes("OFFLINE_EXCHANGE") || t.includes("OFFLINE EXCHANGE") || t.includes("EXCHANGE")) {
+    variant = "tx-sales-return";
+    label = "Sales Exchange";
+    badgeClassName = "bg-indigo-50! border-indigo-300! text-indigo-800!";
+  }
   else if (t.includes("ONLINE_SALES") || t.includes("ONLINE SALES") || t.includes("ONLINE_SALE") || t.includes("ONLINE SALE") || t === "ONLINE") { variant = "tx-sales"; label = "Online Sales"; }
   else if (t.includes("PURCHASE_UPDATE") || t.includes("PURCHASE UPDATE")) { variant = "tx-purchase"; label = "Purchase Update"; }
   else if (t.includes("PO_PURCHASE") || t.includes("STOCK_UPDATE") || t.includes("PO PURCHASE") || t.includes("STOCK UPDATE")) { variant = "tx-purchase"; label = "PO Purchase"; }
@@ -57,7 +74,7 @@ export function TypeBadge({ type, labelOverride, icon: Icon }: { type: string, l
   const displayLabel = labelOverride || label;
 
   return (
-    <AntBadge variant={variant} type="pill" icon={Icon ? <Icon size={10} className="stroke-[3]" /> : undefined} dot={!Icon}>
+    <AntBadge variant={variant} type="pill" className={badgeClassName} icon={Icon ? <Icon size={10} className="stroke-[3]" /> : undefined} dot={!Icon}>
       {displayLabel}
     </AntBadge>
   );

@@ -5,13 +5,13 @@ import {
   Tag, Layers, Info, BarChart2,
   Hash, ShoppingCart, MapPin, FileText,
   Check, X as XIcon, Pencil, Image as ImageIcon,
-  TrendingUp,
+  TrendingUp, AlertTriangle,
 } from "lucide-react";
 import { useApi } from "@/context/ApiContext";
 import { useToast } from "@/context/ToastContext";
 import { ENDPOINTS, SHOP_ID } from "@/services/endpoints";
 import Loader from "@/components/common/Loader";
-import { Modal, ProfileHeaderCard, SectionCard, DetailItem } from "@/components/common/SuperUI";
+import { Modal, ProfileHeaderCard, SectionCard, DetailItem, AlertBanner } from "@/components/common/SuperUI";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import SkeletonLoader from "@/components/common/SkeletonLoader";
 
@@ -25,6 +25,7 @@ import { inventoryCustomFieldsApi } from "@/services/api/inventory";
 import type { InventoryCustomFieldDefinition, InventoryCustomFieldValue } from "@/features/inventory/types";
 import { PriceCell } from "@/components/common/PriceCell";
 import { calculateProfitAndMargin } from "@/utils/pricing";
+import { getOutOfStockInactivationInfo, formatOutOfStockDate } from "@/utils/outOfStockStatus";
 
 const isBoolTrue = (val: any): boolean => {
   if (val === true || val === 1) return true;
@@ -516,6 +517,8 @@ const ProductDetail = () => {
   const hasBatches = !!product.type_infos?.has_batch || batches.length > 0;
   const isActive = product.is_active === true;
   const isStockTracked = (product as any).have_tracking !== false && (product as any).is_stock_tracked !== false && (product as any).track_stock !== false && (product as any).type !== "service";
+  const isOutOfStock = isStockTracked && ((totalAvailableStock !== null && totalAvailableStock <= 0) || Boolean(product.out_of_stock_since));
+  const outOfStockInfo = getOutOfStockInactivationInfo(product, isOutOfStock);
 
   const TABS = ["General Info", ...((hasVariants || hasBatches) ? ["Batch & Variants"] : []), "Images", MOV_TAB_LABEL, ...(isStockTracked ? [PUR_TAB_LABEL] : [])];
   const IMG_TAB_LABEL = "Images";
@@ -542,6 +545,7 @@ const ProductDetail = () => {
           badges={[
             { text: categoryName, variant: "primary" },
             ...(!isActive && (product as any).have_tracking === false ? [] : [{ text: isActive ? "Active" : "Inactive", variant: isActive ? "success" : "danger", showPulse: true }]),
+            ...(outOfStockInfo.isAutoInactivated ? [{ text: "Auto-Inactive (90d Out of Stock)", variant: "warning" }] : []),
           ]}
           infoItems={[
             { icon: Tag, text: `Unit: ${unitName}` },
@@ -567,6 +571,35 @@ const ProductDetail = () => {
           }
         />
       </div>
+
+      {/* ── 90-Day Out-of-Stock Policy / Auto-Inactivation Banner ── */}
+      {outOfStockInfo.isAutoInactivated ? (
+        <div className="flex-none px-1 pt-2">
+          <AlertBanner
+            icon={AlertTriangle}
+            variant="danger"
+            title="Automatically Inactivated (90 Days Out of Stock)"
+            message={`This product remained out of stock for 90 days${
+              formatOutOfStockDate(outOfStockInfo.autoInactivatedAt)
+                ? ` and was marked Inactive on ${formatOutOfStockDate(outOfStockInfo.autoInactivatedAt)}`
+                : ""
+            }. Add stock via Purchase or Stock Adjustment to reactivate it automatically.`}
+          />
+        </div>
+      ) : !outOfStockInfo.isInactive && outOfStockInfo.isTracked && isOutOfStock ? (
+        <div className="flex-none px-1 pt-2">
+          <AlertBanner
+            icon={AlertTriangle}
+            variant="warning"
+            title="Out of Stock Policy"
+            message={
+              outOfStockInfo.daysOut !== null
+                ? `This product has been out of stock for ${outOfStockInfo.daysOut} day(s) and will automatically become Inactive in ${outOfStockInfo.daysRemaining} day(s) unless restocked.`
+                : "This product will automatically become Inactive if it remains out of stock for 90 days."
+            }
+          />
+        </div>
+      ) : null}
 
       {/* ── Tabs + Stats ─────────────────────────────────────── */}
       <div className="flex-none px-1 py-2 space-y-2">
@@ -1043,9 +1076,19 @@ const ProductDetail = () => {
                         <div key={row.label} className="flex items-center justify-between py-2.5">
                           <span className="text-[10px] font-bold text-slate-400  ">{row.label}</span>
                           {(row as any).isStatus ? (
-                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isActive ? "bg-emerald-50 text-emerald-600" : "bg-rose-50 text-rose-600"}`}>
-                              {row.value}
-                            </span>
+                            <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isActive ? "bg-emerald-50 text-emerald-600" : "bg-rose-50 text-rose-600"}`}>
+                                {row.value}
+                              </span>
+                              {outOfStockInfo.isAutoInactivated && (
+                                <span
+                                  title={outOfStockInfo.tooltipText ?? undefined}
+                                  className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200"
+                                >
+                                  90d Out of Stock
+                                </span>
+                              )}
+                            </div>
                           ) : (row as any).isOnline ? (
                             <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${(product as any).visible_online ? "bg-blue-50 text-blue-600" : "bg-slate-100 text-slate-500"}`}>
                               {row.value}

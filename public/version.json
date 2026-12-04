@@ -1,6 +1,6 @@
 {
-  "version": "2.5.8",
-  "buildTime": "2026-11-10T16:10:00.000Z",
-  "releaseNotes": "Simplified delivery options, single-step digital store editing, sales export calculations fix, and ledger improvements."
+  "version": "2.5.9",
+  "buildTime": "2026-12-03T17:38:00.000Z",
+  "releaseNotes": "Strict pre-upload Excel import validation, untracked product price enforcement, production-ready notifications, Customers List viewport layout, and nginx/PWA cache fixes."
 }
 

@@ -9,12 +9,12 @@ import {
   ChevronDown,
   ChevronUp,
   Sliders,
-  DollarSign,
   Plus,
   Trash2,
   ArrowUp,
   ArrowDown,
 } from "lucide-react";
+import { CurrencyIcon } from "@/components/common/CurrencyIcon";
 import { QRCodeSVG } from "qrcode.react";
 import { useToast } from "@/context/ToastContext";
 import { shopApi } from "@/services/api/shop";
@@ -1061,7 +1061,7 @@ export const BillingReceiptTemplateSettings: React.FC = () => {
             <div className="rcp-card-h">
               <div>
                 <h2>
-                  <DollarSign size={16} className="text-emerald-700" />
+                  <CurrencyIcon size={16} className="text-emerald-700" />
                   Item Table & Financials
                 </h2>
                 <p>Customize item details and totals summary layout.</p>

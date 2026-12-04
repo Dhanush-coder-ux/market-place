@@ -16,11 +16,11 @@ import {
   Star,
   Check,
   Scissors,
-  DollarSign,
   Radio,
   Volume2,
   X,
 } from "lucide-react";
+import { CurrencyIcon } from "@/components/common/CurrencyIcon";
 import {
   SavedPrinter,
   PrinterRole,
@@ -493,7 +493,7 @@ export const PrinterSettingsTab: React.FC = () => {
                     )}
                     {printer.openCashDrawer && (
                       <span className="px-2 py-0.5 rounded-md bg-slate-50 border border-slate-200/60 flex items-center gap-1 text-[10.5px]">
-                        <DollarSign size={10} className="text-slate-400" />
+                        <CurrencyIcon size={10} className="text-slate-400" />
                         Drawer Kick
                       </span>
                     )}

@@ -397,7 +397,6 @@ const ProductForm: React.FC<ProductFormProps> = ({ initialData: propInitialData 
   const [newFieldVisible, setNewFieldVisible] = useState(false);
   const [newFieldHasValues, setNewFieldHasValues] = useState(false);
   const [newFieldOptions, setNewFieldOptions] = useState("");
-  const [newFieldDefaultValue, setNewFieldDefaultValue] = useState("");
 
   const [deleteConfirmCustomField, setDeleteConfirmCustomField] = useState<any | null>(null);
   const [deleteCustomFieldLoading, setDeleteCustomFieldLoading] = useState(false);
@@ -412,7 +411,6 @@ const ProductForm: React.FC<ProductFormProps> = ({ initialData: propInitialData 
     setNewFieldVisible(false);
     setNewFieldHasValues(false);
     setNewFieldOptions("");
-    setNewFieldDefaultValue("");
     setIsSidebarOpen(true);
   };
 
@@ -428,7 +426,6 @@ const ProductForm: React.FC<ProductFormProps> = ({ initialData: propInitialData 
     setNewFieldOptions(
       Array.isArray(field.options) ? field.options.join(", ") : (field.options || "")
     );
-    setNewFieldDefaultValue(field.default_value || "");
     setIsSidebarOpen(true);
   };
 
@@ -1914,7 +1911,6 @@ const ProductForm: React.FC<ProductFormProps> = ({ initialData: propInitialData 
           required: newFieldRequired,
           visible_online: newFieldVisible,
           options: parsedOptions,
-          default_value: newFieldDefaultValue.trim() || null,
         });
         showToast("Custom field updated successfully", "success");
       } else {
@@ -1929,7 +1925,6 @@ const ProductForm: React.FC<ProductFormProps> = ({ initialData: propInitialData 
             required: newFieldRequired,
             visible_online: newFieldVisible,
             options: parsedOptions,
-            default_value: newFieldDefaultValue.trim() || null,
           }]
         });
         showToast("Custom field created successfully", "success");
@@ -3187,12 +3182,6 @@ const ProductForm: React.FC<ProductFormProps> = ({ initialData: propInitialData 
               </p>
             </div>
           )}
-          <InputField
-            label="Default Value (optional)"
-            value={newFieldDefaultValue}
-            onChange={(e) => setNewFieldDefaultValue(e.target.value)}
-            placeholder="e.g. Standard"
-          />
           <div className="flex items-center justify-between p-4 rounded-lg bg-slate-50 border border-slate-100">
             <span className="text-xs font-bold text-slate-500">Required Field <span className="font-normal text-slate-400 text-[11px]">(optional)</span></span>
             <Switch

@@ -151,6 +151,7 @@ const SupplierForm = () => {
   };
 
   const [formData, setFormData] = useState<SupplierData>(initialFormData);
+  const [errors, setErrors] = useState<Record<string, string>>({});
 
   // ── Custom Fields State ────────────────────────────────────────────────────
   const [customFieldDefs, setCustomFieldDefs] = useState<SupplierCustomFieldDefinition[]>([]);
@@ -258,25 +259,84 @@ const SupplierForm = () => {
     const { name, value } = e.target;
     const finalValue = name.includes("gst") ? value.toUpperCase() : value;
     setFormData((prev) => ({ ...prev, [name]: finalValue }));
+    if (errors[name] || ((name === "email" || name === "phone") && (errors.email || errors.phone))) {
+      setErrors((prev) => {
+        const next = { ...prev };
+        delete next[name];
+        if (name === "email" || name === "phone") {
+          delete next.email;
+          delete next.phone;
+        }
+        return next;
+      });
+    }
   };
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (isSubmittingRef.current) return;
-    if (!formData.supplier_name) return showToast("Supplier name is required", "error");
-    if (!formData.phone) return showToast("Phone number is required", "error");
 
+    const supplierName = formData.supplier_name.trim();
+    const emailTrimmed = formData.email.trim();
+    const phoneTrimmed = formData.phone.trim();
+    const contactEmailTrimmed = formData.contact_email.trim();
+    const contactMobileTrimmed = formData.contact_mobile.trim();
+    const newErrors: Record<string, string> = {};
+
+    if (!supplierName) {
+      newErrors.supplier_name = "Supplier name is required";
+    }
+
+    if (!emailTrimmed && !phoneTrimmed) {
+      newErrors.email = "Provide either an email address or phone number";
+      newErrors.phone = "Provide either a phone number or email address";
+    } else {
+      if (emailTrimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed)) {
+        newErrors.email = "Enter a valid email address";
+      }
+      if (phoneTrimmed) {
+        const digits = phoneTrimmed.replace(/\D/g, "");
+        if (!/^[+\d\s\-()]+$/.test(phoneTrimmed) || digits.length < 10 || digits.length > 15) {
+          newErrors.phone = "Enter a valid phone number (at least 10 digits)";
+        }
+      }
+    }
+
+    if (formData.contact_name.trim()) {
+      if (contactEmailTrimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmailTrimmed)) {
+        newErrors.contact_email = "Enter a valid contact email address";
+      }
+      if (contactMobileTrimmed) {
+        const digits = contactMobileTrimmed.replace(/\D/g, "");
+        if (!/^[+\d\s\-()]+$/.test(contactMobileTrimmed) || digits.length < 10 || digits.length > 15) {
+          newErrors.contact_mobile = "Enter a valid phone number (at least 10 digits)";
+        }
+      }
+    }
+
+    if (Object.keys(newErrors).length > 0) {
+      setErrors(newErrors);
+      const firstErr =
+        newErrors.supplier_name ||
+        (!emailTrimmed && !phoneTrimmed
+          ? "Please provide at least an email address or a phone number"
+          : newErrors.email || newErrors.phone || newErrors.contact_email || newErrors.contact_mobile);
+      showToast(firstErr, "error");
+      return;
+    }
+
+    setErrors({});
     isSubmittingRef.current = true;
     setSubmitting(true);
     console.log("Supplier handleSubmit - customFieldValues:", customFieldValues);
     console.log("Supplier handleSubmit - customFieldDefs:", customFieldDefs);
     const payload: any = {
       shop_id: SHOP_ID,
-      name: formData.supplier_name,
+      name: supplierName,
       gst_no: formData.gst_number,
       contact_infos: {
-        email: formData.email || undefined,
-        mobile_number: formData.phone || undefined,
+        email: emailTrimmed || undefined,
+        mobile_number: phoneTrimmed || undefined,
         type: formData.type,
       },
       location_infos: {
@@ -287,9 +347,9 @@ const SupplierForm = () => {
       },
       ...(formData.contact_name.trim() && {
         contact_person_infos: {
-          name: formData.contact_name,
-          email: formData.contact_email || formData.email || undefined,
-          mobile_number: formData.contact_mobile || formData.phone || undefined,
+          name: formData.contact_name.trim(),
+          email: contactEmailTrimmed || emailTrimmed || undefined,
+          mobile_number: contactMobileTrimmed || phoneTrimmed || undefined,
         }
       }),
       additional_infos: {
@@ -429,6 +489,7 @@ const SupplierForm = () => {
                   name="supplier_name"
                   value={formData.supplier_name}
                   onChange={handleChange}
+                  error={errors.supplier_name}
                   placeholder="e.g. Acme Manufacturing Ltd"
                   className="h-12  text-slate-700"
                 />
@@ -451,6 +512,7 @@ const SupplierForm = () => {
                     type="email"
                     value={formData.contact_email}
                     onChange={handleChange}
+                    error={errors.contact_email}
                     placeholder="contact@example.com"
                     leftIcon={<Mail size={16} className="text-slate-400" />}
                   />
@@ -460,6 +522,7 @@ const SupplierForm = () => {
                     name="contact_mobile"
                     value={formData.contact_mobile}
                     onChange={handleChange}
+                    error={errors.contact_mobile}
                     placeholder="+91 00000 00000"
                     leftIcon={<Phone size={16} className="text-slate-400" />}
                   />
@@ -496,22 +559,31 @@ const SupplierForm = () => {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <Input
-                label="Email Address" tooltip="Provide business email. At least one contact method (Email or Phone) is required."
+                label="Email Address"
+                required={!formData.phone.trim()}
+                tooltip="Provide business email. At least one contact method (Email or Phone) is required."
                 name="email"
                 type="email"
                 value={formData.email}
                 onChange={handleChange}
+                error={errors.email}
                 placeholder="vendor@example.com"
                 leftIcon={<Mail size={16} className="text-slate-400" />}
               />
               <Input
-                label="Phone Number" tooltip="Primary business phone number. At least one contact method (Email or Phone) is required."
+                label="Phone Number"
+                required={!formData.email.trim()}
+                tooltip="Primary business phone number. At least one contact method (Email or Phone) is required."
                 name="phone"
                 value={formData.phone}
                 onChange={handleChange}
+                error={errors.phone}
                 placeholder="+91 00000 00000"
                 leftIcon={<Phone size={16} className="text-slate-400" />}
               />
+              <p className="md:col-span-2 text-[11px] text-slate-500 -mt-3">
+                Provide at least one contact method — <span className="font-semibold text-slate-700">Email Address</span> or <span className="font-semibold text-slate-700">Phone Number</span>.
+              </p>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 md:col-span-2">
                 <Input
                   label="City / Region (optional)"

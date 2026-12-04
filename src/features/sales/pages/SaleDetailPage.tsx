@@ -1331,8 +1331,6 @@ const SaleDetailPage: React.FC = () => {
 
                         return (
                           <>
-                            <InfoRow label="Subtotal (Gross)" value={fmt(baseGrossSubtotal)} />
-
                             {productDiscountTotal > 0 && (
                               <InfoRow
                                 label="Product Offers / Discount"

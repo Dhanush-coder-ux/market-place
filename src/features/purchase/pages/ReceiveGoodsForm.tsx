@@ -516,7 +516,7 @@ const ReceiveGoodForm = () => {
   const { showToast } = useToast();
 
   const [submitting, setSubmitting] = useState(false);
-  const [, setLoadingPO] = useState(false);
+  const [loadingPO, setLoadingPO] = useState(false);
   const [poSummary, setPOSummary] = useState<POSummary | null>(null);
   const [items, setItems] = useState<POProduct[]>([]);
   const [selectedPORef, setSelectedPORef] = useState<string>("");
@@ -756,6 +756,15 @@ const ReceiveGoodForm = () => {
     };
   }, [items, globalData.warehouse, receiptDate, amountPaid]);
 
+  useEffect(() => {
+    if (loadingPO) return;
+    if (amountPaid === "") return;
+    const numericPaid = Number(amountPaid);
+    if (!isNaN(numericPaid) && numericPaid > stats.grandTotal) {
+      setAmountPaid(stats.grandTotal > 0 ? stats.grandTotal : "");
+    }
+  }, [stats.grandTotal, loadingPO, amountPaid]);
+
   const handleSubmit = async () => {
     if (!poSummary) return;
 
@@ -777,6 +786,11 @@ const ReceiveGoodForm = () => {
     });
     if (exceedingMrp) {
       showToast(`Selling price cannot be above MRP for "${exceedingMrp.name || 'item'}". Selling price is ₹${Number(exceedingMrp.sellPrice).toFixed(2)}, but MRP is ₹${Number(exceedingMrp.mrp).toFixed(2)}.`, "error");
+      return;
+    }
+
+    if (amountPaid !== "" && Number(amountPaid) > stats.grandTotal) {
+      showToast(`Amount paid cannot exceed Grand Total (₹${stats.grandTotal.toLocaleString()}).`, "error");
       return;
     }
 
@@ -1233,9 +1247,39 @@ const ReceiveGoodForm = () => {
                 <FieldLabel>Amount Paid (₹)</FieldLabel>
                 <Input
                   type="number"
+                  min={0}
+                  max={stats.grandTotal}
+                  step="any"
                   placeholder="0.00"
                   value={amountPaid}
-                  onChange={(e) => setAmountPaid(e.target.value === "" ? "" : Number(e.target.value))}
+                  onKeyDown={(e) => {
+                    if (e.key === "-" || e.key === "+" || e.key === "e" || e.key === "E") {
+                      e.preventDefault();
+                    }
+                  }}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw === "") {
+                      setAmountPaid("");
+                      return;
+                    }
+                    const num = Number(raw);
+                    if (isNaN(num) || num < 0) return;
+                    if (num > stats.grandTotal) {
+                      const prevNum = Number(amountPaid) || 0;
+                      setAmountPaid(stats.grandTotal > 0 ? stats.grandTotal : "");
+                      if (stats.grandTotal === 0 || prevNum < stats.grandTotal) {
+                        showToast(
+                          stats.grandTotal > 0
+                            ? `Amount paid cannot exceed Grand Total (₹${stats.grandTotal.toLocaleString()}).`
+                            : "Please enter received quantities before entering payment.",
+                          "warning"
+                        );
+                      }
+                      return;
+                    }
+                    setAmountPaid(num);
+                  }}
                   className="!rounded-lg !border-slate-200 !text-[13px] !font-bold"
                 />
               </div>

@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
-  Package, Edit3, Trash2, DollarSign, Download, Upload,
+  Package, Edit3, Trash2, Download, Upload,
   Tag, Layers, Info, BarChart2,
   Hash, ShoppingCart, MapPin, FileText,
   Check, X as XIcon, Pencil, Image as ImageIcon,
@@ -24,7 +24,8 @@ import StockMovementTab from "../components/StockMovement";
 import { inventoryCustomFieldsApi } from "@/services/api/inventory";
 import type { InventoryCustomFieldDefinition, InventoryCustomFieldValue } from "@/features/inventory/types";
 import { PriceCell } from "@/components/common/PriceCell";
-import { calculateProfitAndMargin } from "@/utils/pricing";
+import { CurrencyIcon } from "@/components/common/CurrencyIcon";
+import { calculateProfitAndMargin, calculateTaxSplit } from "@/utils/pricing";
 import { getOutOfStockInactivationInfo, formatOutOfStockDate } from "@/utils/outOfStockStatus";
 
 const isBoolTrue = (val: any): boolean => {
@@ -44,6 +45,50 @@ const isBoolFalse = (val: any): boolean => {
   }
   return false;
 };
+
+/**
+ * Computes the GST-inclusive buy price and segregated base + GST amounts.
+ * When `isInclusive` is false (default for purchased/exclusive costs), the stored
+ * `rawPrice` is treated as the pre-GST base and GST is added with the same
+ * near-integer rounding snap used in ProductInfos.tsx.
+ * When `isInclusive` is true, `rawPrice` is already GST-inclusive and base + GST
+ * are segregated using `calculateTaxSplit`.
+ */
+function computeBuyPriceBreakdown(
+  rawPrice: number,
+  gstRate: number,
+  isInclusive: boolean
+): {
+  inclusive: number;
+  base: number;
+  gstAmt: number;
+  isGstApplied: boolean;
+} {
+  if (!rawPrice || isNaN(rawPrice) || rawPrice <= 0) {
+    return { inclusive: 0, base: 0, gstAmt: 0, isGstApplied: false };
+  }
+  if (gstRate <= 0) {
+    const rounded = Math.round(rawPrice * 100) / 100;
+    return { inclusive: rounded, base: rounded, gstAmt: 0, isGstApplied: false };
+  }
+  if (isInclusive) {
+    const split = calculateTaxSplit(rawPrice, gstRate);
+    return {
+      inclusive: split.inclusivePrice,
+      base: split.taxableValue,
+      gstAmt: split.gstAmount,
+      isGstApplied: true,
+    };
+  }
+  const rawTotal = rawPrice * (1 + gstRate / 100);
+  const inclusive =
+    Math.abs(rawTotal - Math.round(rawTotal)) < 0.01
+      ? Math.round(rawTotal)
+      : Math.round(rawTotal * 100) / 100;
+  const base = Math.round(rawPrice * 100) / 100;
+  const gstAmt = Math.round((inclusive - base) * 100) / 100;
+  return { inclusive, base, gstAmt, isGstApplied: true };
+}
 
 function extractProductLandedCost(
   purchasesList: any[],
@@ -456,6 +501,13 @@ const ProductDetail = () => {
   const minBatchBuy = batchBuyPrices.length > 0 ? Math.min(...batchBuyPrices) : null;
   const maxBatchBuy = batchBuyPrices.length > 0 ? Math.max(...batchBuyPrices) : null;
 
+  const variantBuyPrices = combinations
+    .map((v: any) => v.pricing_infos?.buy_price ?? v.buy_price ?? v.cost_price ?? v.cost_to_make ?? v.datas?.buy_price)
+    .filter((p: any) => p !== null && p !== undefined && !isNaN(Number(p)) && Number(p) > 0)
+    .map(Number);
+  const minVariantBuy = variantBuyPrices.length > 0 ? Math.min(...variantBuyPrices) : null;
+  const maxVariantBuy = variantBuyPrices.length > 0 ? Math.max(...variantBuyPrices) : null;
+
   const batchSellPrices = batches
     .map((b: any) => b.pricing_infos?.sell_price ?? b.sell_price ?? b.price)
     .filter((p: any) => p !== null && p !== undefined && !isNaN(Number(p)) && Number(p) > 0)
@@ -750,31 +802,77 @@ const ProductDetail = () => {
                 <SectionCard className="rounded-lg border-slate-200 shadow-sm p-4">
                   <div className="flex items-center gap-2 mb-4">
                     <div className="w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center text-white shadow-lg shadow-emerald-100">
-                      <DollarSign size={16} />
+                      <CurrencyIcon size={16} />
                     </div>
                     <h2 className="text-[10px] font-black text-slate-800  tracking-[0.15em]">Pricing & Compliance</h2>
                   </div>
                   {(() => {
                     const gstRate = parseFloat(String(gstValue).replace(/[^0-9.]/g, '')) || 0;
-                    // Buy price stored is INCLUSIVE of GST (buy_price_tax_inclusive: true)
                     const numBuyingPrice = buyingPrice !== null && buyingPrice !== undefined && String(buyingPrice).trim() !== "" && !isNaN(Number(buyingPrice)) && Number(buyingPrice) > 0 ? Number(buyingPrice) : 0;
-                    // numBuyingPrice is the GST-inclusive price as stored
-                    let buyPriceWithGst = numBuyingPrice; // already inclusive
-                    let baseBuyExcl = numBuyingPrice;    // exclusive base (before GST)
-                    let baseGstAmt = 0;
-                    let isBuyGstApplied = false;
-                    if (gstRate > 0 && numBuyingPrice > 0) {
-                      // Back-calculate: inclusive = exclusive * (1 + rate/100)
-                      baseBuyExcl = Math.round((numBuyingPrice / (1 + gstRate / 100)) * 100) / 100;
-                      baseGstAmt = Math.round((numBuyingPrice - baseBuyExcl) * 100) / 100;
-                      isBuyGstApplied = true;
-                    }
+                    const isExplicitBuyInclusive = Boolean(
+                      (product as any).buy_price_tax_inclusive ||
+                      (product as any).cost_price_tax_inclusive ||
+                      (product as any).pricing_infos?.buy_price_tax_inclusive ||
+                      (product as any).pricing_infos?.cost_price_tax_inclusive ||
+                      datas.buy_price_tax_inclusive ||
+                      datas.cost_price_tax_inclusive ||
+                      datas.cost_tax_inclusive ||
+                      datas.cost_tax_type === 'inclusive'
+                    );
 
-                    // For landed cost: pass exclusive base and inclusive price
-                    const effectiveBaseBuy = baseBuyExcl > 0 ? baseBuyExcl : (minBatchBuy !== null ? minBatchBuy : 0);
-                    const effectiveBuyWithGst = buyPriceWithGst > 0 ? buyPriceWithGst : (minBatchBuy !== null ? minBatchBuy : 0);
-                    const costBreakdown = extractProductLandedCost(purchases, id || product.id, effectiveBaseBuy, effectiveBuyWithGst);
-                    const baseCostPerUnit = costBreakdown.landedCost > 0 ? costBreakdown.landedCost : (effectiveBaseBuy > 0 ? effectiveBaseBuy : 0);
+                    const fallbackBuyMin = minBatchBuy !== null ? minBatchBuy : minVariantBuy;
+                    const fallbackBuyMax = maxBatchBuy !== null ? maxBatchBuy : maxVariantBuy;
+                    const fallbackBuyLabel = minBatchBuy !== null
+                      ? `Active batches (${batches.length})`
+                      : `Active variants (${combinations.length})`;
+
+                    const provisionalBuy = computeBuyPriceBreakdown(numBuyingPrice, gstRate, isExplicitBuyInclusive);
+                    const provisionalFallbackMin = fallbackBuyMin !== null
+                      ? computeBuyPriceBreakdown(fallbackBuyMin, gstRate, isExplicitBuyInclusive)
+                      : null;
+                    const provisionalBaseBuy = provisionalBuy.base > 0
+                      ? provisionalBuy.base
+                      : (provisionalFallbackMin ? provisionalFallbackMin.base : 0);
+                    const provisionalBuyWithGst = provisionalBuy.inclusive > 0
+                      ? provisionalBuy.inclusive
+                      : (provisionalFallbackMin ? provisionalFallbackMin.inclusive : 0);
+
+                    const costBreakdown = extractProductLandedCost(
+                      purchases,
+                      id || product.id,
+                      provisionalBaseBuy,
+                      provisionalBuyWithGst
+                    );
+
+                    // Purchases always persist pre-GST base into pricing_infos.buy_price;
+                    // only treat stored buy_price as inclusive when there is no purchase record
+                    // and the product explicitly carries an inclusive cost flag.
+                    const treatAsInclusive = !costBreakdown.hasPurchase && isExplicitBuyInclusive;
+                    const buyBreakdown = computeBuyPriceBreakdown(numBuyingPrice, gstRate, treatAsInclusive);
+                    const buyPriceWithGst = buyBreakdown.inclusive;
+                    const baseBuyExcl = buyBreakdown.base;
+                    const baseGstAmt = buyBreakdown.gstAmt;
+                    const isBuyGstApplied = buyBreakdown.isGstApplied;
+
+                    const minBatchBuyBreakdown = minBatchBuy !== null
+                      ? computeBuyPriceBreakdown(minBatchBuy, gstRate, treatAsInclusive)
+                      : null;
+                    const maxBatchBuyBreakdown = maxBatchBuy !== null
+                      ? computeBuyPriceBreakdown(maxBatchBuy, gstRate, treatAsInclusive)
+                      : null;
+                    const minFallbackBuyBreakdown = fallbackBuyMin !== null
+                      ? computeBuyPriceBreakdown(fallbackBuyMin, gstRate, treatAsInclusive)
+                      : null;
+                    const maxFallbackBuyBreakdown = fallbackBuyMax !== null
+                      ? computeBuyPriceBreakdown(fallbackBuyMax, gstRate, treatAsInclusive)
+                      : null;
+
+                    const effectiveBaseBuy = baseBuyExcl > 0
+                      ? baseBuyExcl
+                      : (minFallbackBuyBreakdown ? minFallbackBuyBreakdown.base : 0);
+                    const baseCostPerUnit = costBreakdown.landedCost > 0
+                      ? costBreakdown.landedCost
+                      : effectiveBaseBuy;
 
                     const numSellingPrice = (sellingPrice !== null && sellingPrice !== undefined && String(sellingPrice).trim() !== "" && !isNaN(Number(sellingPrice)) && Number(sellingPrice) > 0)
                       ? Number(sellingPrice)
@@ -819,24 +917,36 @@ const ProductDetail = () => {
                                   )}
                                 </span>
                               )}
-                              {minBatchBuy !== null && maxBatchBuy !== null && (minBatchBuy !== numBuyingPrice || maxBatchBuy !== numBuyingPrice) && (
+                              {!isBuyGstApplied && costBreakdown.allocatedPerUnit > 0 && (
+                                <span className="text-slate-400 block text-[9.5px] font-medium mt-0.5">
+                                  Landed: ₹{costBreakdown.landedCost.toFixed(2)} (+₹{costBreakdown.allocatedPerUnit.toFixed(2)} charges)
+                                </span>
+                              )}
+                              {minBatchBuyBreakdown !== null && maxBatchBuyBreakdown !== null && (minBatchBuyBreakdown.inclusive !== buyPriceWithGst || maxBatchBuyBreakdown.inclusive !== buyPriceWithGst) && (
                                 <span className="text-[9.5px] text-slate-400 font-medium mt-0.5">
-                                  (Batches: {minBatchBuy === maxBatchBuy ? `₹${minBatchBuy.toFixed(2)}` : `₹${minBatchBuy.toFixed(2)}–₹${maxBatchBuy.toFixed(2)}`})
+                                  (Batches: {minBatchBuyBreakdown.inclusive === maxBatchBuyBreakdown.inclusive ? `₹${minBatchBuyBreakdown.inclusive.toFixed(2)}` : `₹${minBatchBuyBreakdown.inclusive.toFixed(2)}–₹${maxBatchBuyBreakdown.inclusive.toFixed(2)}`})
                                 </span>
                               )}
                             </div>
-                          ) : minBatchBuy !== null && maxBatchBuy !== null ? (
+                          ) : minFallbackBuyBreakdown !== null && maxFallbackBuyBreakdown !== null ? (
                             <div className="flex flex-col">
                               <p className="text-[13px] font-semibold text-slate-800 tabular-nums">
-                                {minBatchBuy === maxBatchBuy ? `₹${minBatchBuy.toFixed(2)}` : `₹${minBatchBuy.toFixed(2)} – ₹${maxBatchBuy.toFixed(2)}`}
+                                {minFallbackBuyBreakdown.inclusive === maxFallbackBuyBreakdown.inclusive
+                                  ? `₹${minFallbackBuyBreakdown.inclusive.toFixed(2)}`
+                                  : `₹${minFallbackBuyBreakdown.inclusive.toFixed(2)} – ₹${maxFallbackBuyBreakdown.inclusive.toFixed(2)}`}
                               </p>
+                              {minFallbackBuyBreakdown.inclusive === maxFallbackBuyBreakdown.inclusive && minFallbackBuyBreakdown.isGstApplied && (
+                                <span className="text-[10px] text-slate-500 font-medium mt-0.5">
+                                  ₹{minFallbackBuyBreakdown.base.toFixed(2)} + ₹{minFallbackBuyBreakdown.gstAmt.toFixed(2)} GST
+                                </span>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => setActiveTab(inventoryTabIdx)}
-                                className="inline-flex items-center gap-1 text-[9.5px] text-indigo-600 font-medium hover:underline mt-0.5"
+                                className="inline-flex items-center gap-1 text-[9.5px] text-indigo-600 font-medium hover:underline mt-0.5 w-fit"
                               >
                                 <Layers size={10} />
-                                <span>Active batches ({batches.length})</span>
+                                <span>{fallbackBuyLabel}</span>
                               </button>
                             </div>
                           ) : (

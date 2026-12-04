@@ -376,7 +376,7 @@ const GrnForm = () => {
 
     const grandTotal = Math.round(subtotal + totalGst + totalCharges);
     const paid = Number(payment.amountPaid) || 0;
-    const outstanding = grandTotal - paid;
+    const outstanding = Math.max(0, grandTotal - paid);
 
     const allocations = products.map((p) => {
       const q = Number(p.quantity) || 0;
@@ -396,6 +396,17 @@ const GrnForm = () => {
 
     return { totalQty, subtotal, totalGst, gstBreakdown, totalCharges, grandTotal, outstanding, allocations };
   }, [products, charges, payment.amountPaid, costMethod]);
+
+  useEffect(() => {
+    if (payment.amountPaid === "" || payment.amountPaid === null || payment.amountPaid === undefined) return;
+    const numericPaid = Number(payment.amountPaid);
+    if (!isNaN(numericPaid) && numericPaid > stats.grandTotal) {
+      setPayment((p) => ({
+        ...p,
+        amountPaid: stats.grandTotal > 0 ? stats.grandTotal : "",
+      }));
+    }
+  }, [stats.grandTotal, payment.amountPaid]);
 
   useEffect(() => {
     if (id) {
@@ -506,6 +517,10 @@ const GrnForm = () => {
     const unselected = products.find((p) => !p.inventory_id && p.name);
     if (unselected) {
       showToast(`"${unselected.name}" was not selected from inventory.`, "error");
+      return;
+    }
+    if (payment.amountPaid !== "" && Number(payment.amountPaid) > stats.grandTotal) {
+      showToast(`Amount paid cannot exceed Grand Total (₹${stats.grandTotal.toLocaleString()}).`, "error");
       return;
     }
 
@@ -968,14 +983,45 @@ const GrnForm = () => {
                     </span>
                     <input
                       type="number"
+                      min={0}
+                      max={stats.grandTotal}
+                      step="any"
                       placeholder={stats.grandTotal.toString()}
                       value={payment.amountPaid as any}
-                      onChange={(e) =>
+                      onKeyDown={(e) => {
+                        if (e.key === "-" || e.key === "+" || e.key === "e" || e.key === "E") {
+                          e.preventDefault();
+                        }
+                      }}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw === "") {
+                          setPayment((p) => ({ ...p, amountPaid: "" }));
+                          return;
+                        }
+                        const num = Number(raw);
+                        if (isNaN(num) || num < 0) return;
+                        if (num > stats.grandTotal) {
+                          const prevNum = Number(payment.amountPaid) || 0;
+                          setPayment((p) => ({
+                            ...p,
+                            amountPaid: stats.grandTotal > 0 ? stats.grandTotal : "",
+                          }));
+                          if (stats.grandTotal === 0 || prevNum < stats.grandTotal) {
+                            showToast(
+                              stats.grandTotal > 0
+                                ? `Amount paid cannot exceed Grand Total (₹${stats.grandTotal.toLocaleString()}).`
+                                : "Please add items with a valid amount before entering payment.",
+                              "warning"
+                            );
+                          }
+                          return;
+                        }
                         setPayment((p) => ({
                           ...p,
-                          amountPaid: e.target.value ? Number(e.target.value) : "",
-                        }))
-                      }
+                          amountPaid: num,
+                        }));
+                      }}
                       className="w-full pl-8 pr-4 h-11 text-[15px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-slate-300 transition"
                     />
                   </div>

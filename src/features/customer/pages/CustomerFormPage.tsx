@@ -7,8 +7,8 @@ import {
   Phone,
   MapPin,
   CreditCard,
-  DollarSign,
 } from "lucide-react";
+import { CurrencyIcon } from "@/components/common/CurrencyIcon";
 
 import { Switch } from "@/components/ui/switch";
 import Input from "@/components/ui/Input";
@@ -136,6 +136,7 @@ const CustomerFormPage = () => {
 
   // Form State
   const [formData, setFormData] = useState(initialFormData);
+  const [errors, setErrors] = useState<Record<string, string>>({});
 
   // Header Actions — nothing to show for customer form
   useEffect(() => {
@@ -235,6 +236,17 @@ const CustomerFormPage = () => {
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
     setFormData((prev) => ({ ...prev, [name]: value }));
+    if (errors[name] || ((name === "email" || name === "phone") && (errors.email || errors.phone))) {
+      setErrors((prev) => {
+        const next = { ...prev };
+        delete next[name];
+        if (name === "email" || name === "phone") {
+          delete next.email;
+          delete next.phone;
+        }
+        return next;
+      });
+    }
   };
 
   const handleSelectChange = (field: string, value: string) => {
@@ -244,6 +256,43 @@ const CustomerFormPage = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmittingRef.current) return;
+
+    const firstName = formData.first_name.trim();
+    const emailTrimmed = formData.email.trim();
+    const phoneTrimmed = formData.phone.trim();
+    const newErrors: Record<string, string> = {};
+
+    if (!firstName) {
+      newErrors.first_name = "First name is required";
+    }
+
+    if (!emailTrimmed && !phoneTrimmed) {
+      newErrors.email = "Provide either an email address or phone number";
+      newErrors.phone = "Provide either a phone number or email address";
+    } else {
+      if (emailTrimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed)) {
+        newErrors.email = "Enter a valid email address";
+      }
+      if (phoneTrimmed) {
+        const digits = phoneTrimmed.replace(/\D/g, "");
+        if (!/^[+\d\s\-()]+$/.test(phoneTrimmed) || digits.length < 10 || digits.length > 15) {
+          newErrors.phone = "Enter a valid phone number (at least 10 digits)";
+        }
+      }
+    }
+
+    if (Object.keys(newErrors).length > 0) {
+      setErrors(newErrors);
+      const firstErr =
+        newErrors.first_name ||
+        (!emailTrimmed && !phoneTrimmed
+          ? "Please provide at least an email address or a phone number"
+          : newErrors.email || newErrors.phone);
+      showToast(firstErr, "error");
+      return;
+    }
+
+    setErrors({});
     isSubmittingRef.current = true;
     setSubmitting(true);
 
@@ -253,10 +302,10 @@ const CustomerFormPage = () => {
 
     const payload: any = {
       shop_id: localStorage.getItem('shop_id') || SHOP_ID,
-      name: `${formData.first_name} ${formData.last_name}`.trim(),
+      name: `${firstName} ${formData.last_name}`.trim(),
       contact_infos: {
-        email: formData.email || undefined,
-        mobile_number: formData.phone || undefined,
+        email: emailTrimmed || undefined,
+        mobile_number: phoneTrimmed || undefined,
       },
       location_infos: {
         full_address: formData.full_address,
@@ -407,6 +456,7 @@ const CustomerFormPage = () => {
                 name="first_name"
                 value={formData.first_name}
                 onChange={handleChange}
+                error={errors.first_name}
                 placeholder="John"
               />
               <Input
@@ -417,23 +467,32 @@ const CustomerFormPage = () => {
                 placeholder="Doe"
               />
               <Input
-                label="Email Address" tooltip="At least one contact method (Email or Phone) is required."
+                label="Email Address"
+                required={!formData.phone.trim()}
+                tooltip="At least one contact method (Email or Phone) is required."
                 type="email"
                 name="email"
                 value={formData.email}
                 onChange={handleChange}
+                error={errors.email}
                 placeholder="john@example.com"
                 leftIcon={<Mail size={16} className="text-slate-400" />}
               />
               <Input
-                label="Phone Number" tooltip="At least one contact method (Email or Phone) is required."
+                label="Phone Number"
+                required={!formData.email.trim()}
+                tooltip="At least one contact method (Email or Phone) is required."
                 type="tel"
                 name="phone"
                 value={formData.phone}
                 onChange={handleChange}
+                error={errors.phone}
                 placeholder="+91 00000 00000"
                 leftIcon={<Phone size={16} className="text-slate-400" />}
               />
+              <p className="md:col-span-2 text-[11px] text-slate-500 -mt-2">
+                Provide at least one contact method — <span className="font-semibold text-slate-700">Email Address</span> or <span className="font-semibold text-slate-700">Phone Number</span>.
+              </p>
             </div>
           </div>
 
@@ -504,7 +563,7 @@ const CustomerFormPage = () => {
                     value={formData.credit_limit}
                     onChange={handleChange}
                     placeholder="0.00"
-                    leftIcon={<DollarSign size={16} className="text-emerald-500" />}
+                    leftIcon={<CurrencyIcon size={16} className="text-emerald-500" />}
                   />
                 )}
                 {formData.can_have_credit && (
@@ -515,6 +574,9 @@ const CustomerFormPage = () => {
                     onValueChange={(val) => handleSelectChange("credit_terms", val)}
                     options={[
                       { label: "7 Days", value: "7_DAYS" },
+                      { label: "14 Days", value: "14_DAYS" },
+                      { label: "30 Days", value: "30_DAYS" },
+                      { label: "180 Days", value: "180_DAYS" },
                     ]}
                     placeholder="Select Terms"
                   />

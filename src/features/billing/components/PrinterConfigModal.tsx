@@ -15,9 +15,9 @@ import {
   Sliders,
   Save,
   Scissors,
-  DollarSign,
   Radio,
 } from "lucide-react";
+import { CurrencyIcon } from "@/components/common/CurrencyIcon";
 import {
   PrinterConfig,
   getPrinterConfig,
@@ -652,7 +652,7 @@ export const PrinterConfigModal: React.FC<PrinterConfigModalProps> = ({
                 {/* Cash Drawer */}
                 <label className="flex items-center justify-between text-xs text-slate-700 cursor-pointer border-t border-slate-100 pt-2">
                   <span className="flex items-center gap-2 font-medium">
-                    <DollarSign size={14} className="text-slate-400" /> Open Cash Drawer
+                    <CurrencyIcon size={14} className="text-slate-400" /> Open Cash Drawer
                   </span>
                   <input
                     type="checkbox"

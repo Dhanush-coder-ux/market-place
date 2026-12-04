@@ -9,9 +9,10 @@
 
 import React, { useState, useMemo } from "react";
 import {
-  Package, DollarSign, BarChart2, Settings, Users, MapPin,
+  Package, BarChart2, Settings, Users, MapPin,
   Layers, FileText, ShoppingCart, Truck, Factory, ChevronDown,
 } from "lucide-react";
+import { CurrencyIcon } from "@/components/common/CurrencyIcon";
 import { FieldDefinition } from "./context/InputBuilderContext";
 import { DynamicListDict, ListRow, createEmptyRow } from "./Dynamiclistdict";
 import DynamicField from "./Dynamicfield";
@@ -68,7 +69,7 @@ export interface AutoFormRendererProps {
 
 const CATEGORY_DEFAULTS: Record<string, SectionConfig> = {
   "Basic Information":    { icon: <Package      size={18}/>, iconColor: "bg-blue-50 text-blue-500",       title: "Basic Information",    subtitle: "Core identity and classification",       order: 0  },
-  "Pricing & Sourcing":   { icon: <DollarSign   size={18}/>, iconColor: "bg-emerald-50 text-emerald-500", title: "Pricing & Sourcing",   subtitle: "Cost structure and supplier details",    order: 1  },
+  "Pricing & Sourcing":   { icon: <CurrencyIcon size={18}/>, iconColor: "bg-emerald-50 text-emerald-500", title: "Pricing & Sourcing",   subtitle: "Cost structure and supplier details",    order: 1  },
   "Stock & Inventory":    { icon: <BarChart2    size={18}/>, iconColor: "bg-amber-50 text-amber-500",     title: "Stock & Inventory",    subtitle: "Levels, location, and reorder alerts",   order: 2  },
   "Advanced Settings":    { icon: <Settings     size={18}/>, iconColor: "bg-slate-100 text-slate-500",    title: "Advanced Settings",    subtitle: "Batch tracking, expiry, warranty",       order: 99, collapsible: true, defaultCollapsed: true },
   "Supplier Identity":    { icon: <Users        size={18}/>, iconColor: "bg-violet-50 text-violet-500",   title: "Supplier Identity",    subtitle: "Legal and contact information",           order: 0  },
@@ -78,13 +79,13 @@ const CATEGORY_DEFAULTS: Record<string, SectionConfig> = {
   "Contact":              { icon: <FileText     size={18}/>, iconColor: "bg-teal-50 text-teal-500",       title: "Contact",              subtitle: "Email, phone",                           order: 2  },
   "Details":              { icon: <Layers       size={18}/>, iconColor: "bg-indigo-50 text-indigo-500",   title: "Details",              subtitle: "Type and notes",                         order: 3  },
   "Purchase Details":     { icon: <ShoppingCart size={18}/>, iconColor: "bg-blue-50 text-blue-500",       title: "Purchase Details",     subtitle: "Supplier and invoice info",               order: 0  },
-  "Charges":              { icon: <DollarSign   size={18}/>, iconColor: "bg-orange-50 text-orange-500",   title: "Charges",              subtitle: "Transport and other fees",                order: 1  },
+  "Charges":              { icon: <CurrencyIcon size={18}/>, iconColor: "bg-orange-50 text-orange-500",   title: "Charges",              subtitle: "Transport and other fees",                order: 1  },
   "General Information":  { icon: <FileText     size={18}/>, iconColor: "bg-slate-100 text-slate-500",    title: "General Information",  subtitle: "Reference and date",                     order: 0  },
   "Received Products":    { icon: <Truck        size={18}/>, iconColor: "bg-emerald-50 text-emerald-500", title: "Received Products",    subtitle: "Items in this delivery",                  order: 1  },
   "Adjustment Details":   { icon: <FileText     size={18}/>, iconColor: "bg-amber-50 text-amber-500",     title: "Adjustment Details",   subtitle: "Date and notes",                         order: 0  },
   "Products to Adjust":   { icon: <Package      size={18}/>, iconColor: "bg-red-50 text-red-500",         title: "Products to Adjust",   subtitle: "Items and adjustment reasons",            order: 1  },
   "Production Details":   { icon: <Factory      size={18}/>, iconColor: "bg-indigo-50 text-indigo-500",   title: "Production Details",   subtitle: "Batch, location, status",                 order: 0  },
-  "Production Costs":     { icon: <DollarSign   size={18}/>, iconColor: "bg-emerald-50 text-emerald-500", title: "Production Costs",     subtitle: "Labor, overhead, packaging",              order: 1  },
+  "Production Costs":     { icon: <CurrencyIcon size={18}/>, iconColor: "bg-emerald-50 text-emerald-500", title: "Production Costs",     subtitle: "Labor, overhead, packaging",              order: 1  },
   "Finished Products":    { icon: <Package      size={18}/>, iconColor: "bg-blue-50 text-blue-500",       title: "Finished Products",    subtitle: "Manufactured items",                     order: 2  },
   "Order Summary":        { icon: <ShoppingCart size={18}/>, iconColor: "bg-violet-50 text-violet-500",   title: "Order Summary",        subtitle: "Charges and totals",                     order: 3  },
   "Summary":              { icon: <BarChart2    size={18}/>, iconColor: "bg-indigo-50 text-indigo-500",   title: "Summary",              subtitle: "Auto-calculated stock impact",            order: 10, collapsible: true, defaultCollapsed: true },

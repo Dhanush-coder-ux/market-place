@@ -3,7 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import {
   Mail, Pencil, User, Phone, Trash2,
   CreditCard, Database, MapPin, Tag, FileText,
-  Layers, Check, X as XIcon, Calendar
+  Layers, Check, X as XIcon, Calendar, Clock
 } from "lucide-react";
 import {
   fmt, SectionCard, FormInput, FormTextarea
@@ -373,6 +373,20 @@ export default function CustomerDetail() {
   const customerEmail = (customer as any).contact_infos?.email || customer.email || "";
   const customerPhone = (customer as any).contact_infos?.mobile_number || customer.mobile_number || "";
   const customerCreditLimit = (customer as any).credit_infos?.limit ?? customer.credit_limit ?? 0;
+  const rawCreditTerms =
+    (customer as any).credit_infos?.terms ||
+    (customer as any).credit_terms ||
+    datas.payment_cycle ||
+    datas.credit_terms ||
+    "";
+  const formatCreditTerms = (terms: string) => {
+    if (!terms) return "—";
+    return String(terms)
+      .replace(/_/g, " ")
+      .toLowerCase()
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+  };
+  const customerCreditTerms = formatCreditTerms(rawCreditTerms);
   const customerLocationInfos = (customer as any).location_infos || {};
   const customerAddress = customerLocationInfos.full_address || (datas.address as any)?.full_address || "";
   const customerZipcode = customerLocationInfos.zipcode || (datas.address as any)?.zip_code || "";
@@ -487,6 +501,10 @@ export default function CustomerDetail() {
                           icon={CreditCard} label="Credit Limit" value={fmt(customerCreditLimit)}
                           onClick={() => setViewValue({ label: "Credit Limit", value: fmt(customerCreditLimit) })}
                         />
+                        <DetailItem
+                          icon={Clock} label="Credit Terms" value={customerCreditTerms}
+                          onClick={() => setViewValue({ label: "Credit Terms", value: customerCreditTerms })}
+                        />
                         {customerCreatedDate && (
                           <DetailItem
                             icon={Calendar} label="Date & Time" value={fmtDateTime(customerCreatedDate)}
@@ -497,7 +515,7 @@ export default function CustomerDetail() {
                         {/* Dynamically render all other fields */}
                         {Object.entries(datas).map(([key, val]) => {
                           // Skip fields we already showed or internal ones
-                          if (["name", "email", "mobile_number", "credit_limit", "is_active", "shop_id", "id", "ui_id", "created_at", "updated_at", "datas", "address"].includes(key)) return null;
+                          if (["name", "email", "mobile_number", "credit_limit", "credit_terms", "payment_cycle", "is_active", "shop_id", "id", "ui_id", "created_at", "updated_at", "datas", "address"].includes(key)) return null;
 
                           // Format key: snake_case to Title Case
                           const label = key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());

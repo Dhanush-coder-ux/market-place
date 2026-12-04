@@ -102,6 +102,7 @@ const EmployeeForm = () => {
   };
 
   const [formData, setFormData] = useState(initialFormData);
+  const [errors, setErrors] = useState<Record<string, string>>({});
 
   // Header Actions
   useEffect(() => {
@@ -188,19 +189,46 @@ const EmployeeForm = () => {
       return;
     }
 
-    if (!formData.name || !formData.email) {
-      showToast("Please fill in name and email", "error");
+    const nameTrimmed = formData.name.trim();
+    const emailTrimmed = formData.email.trim();
+    const mobileTrimmed = formData.mobile_number.trim();
+    const newErrors: Record<string, string> = {};
+
+    if (!nameTrimmed) {
+      newErrors.name = "Full name is required";
+    }
+
+    if (!emailTrimmed) {
+      newErrors.email = "Email address is required";
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed)) {
+      newErrors.email = "Enter a valid email address";
+    }
+
+    if (!mobileTrimmed) {
+      newErrors.mobile_number = "Mobile number is required";
+    } else {
+      const digits = mobileTrimmed.replace(/\D/g, "");
+      if (!/^[+\d\s\-()]+$/.test(mobileTrimmed) || digits.length < 10 || digits.length > 15) {
+        newErrors.mobile_number = "Enter a valid mobile number (at least 10 digits)";
+      }
+    }
+
+    if (Object.keys(newErrors).length > 0) {
+      setErrors(newErrors);
+      const firstErr = newErrors.name || newErrors.email || newErrors.mobile_number;
+      showToast(firstErr, "error");
       return;
     }
 
+    setErrors({});
     setSubmitting(true);
     const payload: any = {
       shop_id: SHOP_ID,
-      name: formData.name,
-      email: formData.email,
+      name: nameTrimmed,
       role: formData.role,
-      mobile_number: formData.mobile_number,
       joined_date: formData.joinDate,
+      email: emailTrimmed,
+      mobile_number: mobileTrimmed,
     };
     
     const nestedData = {
@@ -243,6 +271,17 @@ const EmployeeForm = () => {
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
     setFormData(prev => ({ ...prev, [name]: value }));
+    if (errors[name] || ((name === "email" || name === "mobile_number") && (errors.email || errors.mobile_number))) {
+      setErrors(prev => {
+        const next = { ...prev };
+        delete next[name];
+        if (name === "email" || name === "mobile_number") {
+          delete next.email;
+          delete next.mobile_number;
+        }
+        return next;
+      });
+    }
   };
 
   const handleRoleChange = (value: string) => {
@@ -303,6 +342,7 @@ const EmployeeForm = () => {
                     value={formData.name} 
                     onChange={handleChange} 
                     required 
+                    error={errors.name}
                     placeholder="e.g. John Doe"
                     className="font-medium focus:border-blue-500 rounded-lg text-xs"
                     leftIcon={<User size={16} />}
@@ -315,7 +355,9 @@ const EmployeeForm = () => {
                     type="email" 
                     value={formData.email} 
                     onChange={handleChange} 
-                    required 
+                    required
+                    tooltip="Email address is required for verification and login."
+                    error={errors.email}
                     disabled={!!id} 
                     placeholder="john@example.com"
                     className="font-medium focus:border-blue-500 rounded-lg text-xs"
@@ -328,6 +370,9 @@ const EmployeeForm = () => {
                     name="mobile_number" 
                     value={formData.mobile_number} 
                     onChange={handleChange} 
+                    required
+                    tooltip="Mobile number is required for employee contact."
+                    error={errors.mobile_number}
                     placeholder="+91 9876543210"
                     className="font-medium focus:border-blue-500 rounded-lg text-xs"
                     leftIcon={<Phone size={16} />}

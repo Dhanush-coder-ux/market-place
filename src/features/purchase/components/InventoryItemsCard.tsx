@@ -942,8 +942,8 @@ export const InventoryItemsCard = ({
         <div className="md:hidden divide-y divide-slate-200">
           {products.map((product, index) => {
             const q = Number(product.quantity) || 0;
-            const baseCost = Number(product.costPrice) || 0;
-            const gstRate = Number(product.taxGst) || 0;
+            const baseCost = Math.max(0, Number(product.costPrice) || 0);
+            const gstRate = Math.max(0, Number(product.taxGst) || 0);
             const hasProduct = !!product.name;
             const rowBaseCost = gstMode === "inclusive" ? baseCost / (1 + gstRate / 100) : baseCost;
             const rowGstPerUnit = gstMode === "inclusive" ? baseCost - rowBaseCost : baseCost * (gstRate / 100);
@@ -953,9 +953,9 @@ export const InventoryItemsCard = ({
             const allocPerUnit = q > 0 ? allocTotal / q : 0;
             const landedCostPerUnit = isGstRegistered ? (rowBaseCost + allocPerUnit) : (rowBaseCost + rowGstPerUnit + allocPerUnit);
             const landedCostTotal = q * landedCostPerUnit;
-            const costForSp = isGstRegistered ? rowBaseCost : (rowBaseCost + rowGstPerUnit);
+            const costForSp = rowBaseCost;
             const netCostForSp = costForSp + allocPerUnit;
-            const rawEnteredSp = Number(product.sellingPrice) || 0;
+            const rawEnteredSp = Math.max(0, Number(product.sellingPrice) || 0);
             const rowMrp = Number(product.mrp || (product as any).datas?.mrp) || 0;
             let sellingPriceInclusive = rawEnteredSp;
             if (product.marginType === "percent" && Number(product.marginPercent) > 0) {
@@ -966,7 +966,7 @@ export const InventoryItemsCard = ({
               const computedBase = netCostForSp + Number(product.marginAmount);
               sellingPriceInclusive = Math.round(computedBase * (1 + (isGstRegistered ? gstRate : 0) / 100) * 100) / 100;
             }
-            const baseCostToCompare = isGstRegistered ? (rowBaseCost + allocPerUnit) : (rowBaseCost + rowGstPerUnit + allocPerUnit);
+            const baseCostToCompare = rowBaseCost + allocPerUnit;
             const profitData = calculateProfitAndMargin({
               sellingPrice: sellingPriceInclusive,
               buyingPrice: baseCostToCompare,
@@ -1282,8 +1282,8 @@ export const InventoryItemsCard = ({
             <tbody className="divide-y divide-slate-100 bg-white">
               {products.map((product, index) => {
                 const q = Number(product.quantity) || 0;
-                const baseCost = Number(product.costPrice) || 0;
-                const gstRate = Number(product.taxGst) || 0;
+                const baseCost = Math.max(0, Number(product.costPrice) || 0);
+                const gstRate = Math.max(0, Number(product.taxGst) || 0);
                 const hasProduct = !!product.name;
 
                 const rowBaseCost = gstMode === "inclusive"
@@ -1307,10 +1307,10 @@ export const InventoryItemsCard = ({
                   ? (rowBaseCost + allocPerUnit)
                   : (rowBaseCost + rowGstPerUnit + allocPerUnit);
                 const landedCostTotal = q * landedCostPerUnit;
-                const costForSp = isGstRegistered ? rowBaseCost : (rowBaseCost + rowGstPerUnit);
+                const costForSp = rowBaseCost;
                 const netCostForSp = costForSp + allocPerUnit;
 
-                const rawEnteredSp = Number(product.sellingPrice) || 0;
+                const rawEnteredSp = Math.max(0, Number(product.sellingPrice) || 0);
                 const rowMrp = Number(product.mrp || (product as any).datas?.mrp) || 0;
 
                 let sellingPriceInclusive = rawEnteredSp;
@@ -1323,7 +1323,7 @@ export const InventoryItemsCard = ({
                   sellingPriceInclusive = Math.round(computedBase * (1 + (isGstRegistered ? gstRate : 0) / 100) * 100) / 100;
                 }
 
-                const baseCostToCompare = isGstRegistered ? (rowBaseCost + allocPerUnit) : (rowBaseCost + rowGstPerUnit + allocPerUnit);
+                const baseCostToCompare = rowBaseCost + allocPerUnit;
                 const profitData = calculateProfitAndMargin({
                   sellingPrice: sellingPriceInclusive,
                   buyingPrice: baseCostToCompare,

@@ -53,9 +53,11 @@ export const QuickCreateSupplierModal: React.FC<QuickCreateSupplierModalProps> =
 
   const [customFieldDefs, setCustomFieldDefs] = useState<any[]>([]);
   const [customFieldValues, setCustomFieldValues] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
 
   React.useEffect(() => {
     if (isOpen) {
+      setErrors({});
       supplierCustomFieldsApi.getAllFields(SHOP_ID).then((fields) => {
         setCustomFieldDefs(fields || []);
       }).catch(err => {
@@ -63,6 +65,7 @@ export const QuickCreateSupplierModal: React.FC<QuickCreateSupplierModalProps> =
       });
     } else {
       setCustomFieldValues({});
+      setErrors({});
     }
   }, [isOpen]);
 
@@ -87,6 +90,87 @@ export const QuickCreateSupplierModal: React.FC<QuickCreateSupplierModalProps> =
     const { name, value } = e.target;
     const finalValue = name.includes("gst") ? value.toUpperCase() : value;
     setForm((prev) => ({ ...prev, [name]: finalValue }));
+    if (errors[name] || ((name === "email" || name === "phone") && (errors.email || errors.phone))) {
+      setErrors((prev) => {
+        const next = { ...prev };
+        delete next[name];
+        if (name === "email" || name === "phone") {
+          delete next.email;
+          delete next.phone;
+        }
+        return next;
+      });
+    }
+  };
+
+  const validateReachStep = (): boolean => {
+    const emailTrimmed = form.email.trim();
+    const phoneTrimmed = form.phone.trim();
+    const newErrors: Record<string, string> = {};
+
+    if (!emailTrimmed && !phoneTrimmed) {
+      newErrors.email = "Provide either an email address or phone number";
+      newErrors.phone = "Provide either a phone number or email address";
+    } else {
+      if (emailTrimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed)) {
+        newErrors.email = "Enter a valid email address";
+      }
+      if (phoneTrimmed) {
+        const digits = phoneTrimmed.replace(/\D/g, "");
+        if (!/^[+\d\s\-()]+$/.test(phoneTrimmed) || digits.length < 10 || digits.length > 15) {
+          newErrors.phone = "Enter a valid phone number (at least 10 digits)";
+        }
+      }
+    }
+
+    if (Object.keys(newErrors).length > 0) {
+      setErrors((prev) => ({ ...prev, ...newErrors }));
+      showToast(
+        !emailTrimmed && !phoneTrimmed
+          ? "Please provide at least an email address or a phone number"
+          : newErrors.email || newErrors.phone,
+        "error"
+      );
+      return false;
+    }
+
+    return true;
+  };
+
+  const handleBeforeNext = (stepIndex: number): boolean => {
+    if (stepIndex === 0) {
+      const newErrors: Record<string, string> = {};
+      if (!form.supplier_name.trim()) {
+        newErrors.supplier_name = "Supplier name is required";
+      }
+      if (form.contact_person_email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.contact_person_email.trim())) {
+        newErrors.contact_person_email = "Enter a valid email address";
+      }
+      if (form.contact_person_phone.trim()) {
+        const digits = form.contact_person_phone.trim().replace(/\D/g, "");
+        if (!/^[+\d\s\-()]+$/.test(form.contact_person_phone.trim()) || digits.length < 10 || digits.length > 15) {
+          newErrors.contact_person_phone = "Enter a valid phone number (at least 10 digits)";
+        }
+      }
+      if (Object.keys(newErrors).length > 0) {
+        setErrors((prev) => ({ ...prev, ...newErrors }));
+        showToast(Object.values(newErrors)[0], "error");
+        return false;
+      }
+    }
+    if (stepIndex === 1) {
+      return validateReachStep();
+    }
+    if (stepIndex === 2) {
+      const missingCustom = customFieldDefs
+        .filter((f) => f.required)
+        .some((f) => customFieldValues[f.id] === undefined || String(customFieldValues[f.id]).trim() === "");
+      if (missingCustom) {
+        showToast("Please fill in all required custom fields", "error");
+        return false;
+      }
+    }
+    return true;
   };
 
   const steps: QuickCreateStep[] = [
@@ -102,6 +186,7 @@ export const QuickCreateSupplierModal: React.FC<QuickCreateSupplierModalProps> =
             name="supplier_name"
             value={form.supplier_name}
             onChange={handleChange}
+            error={errors.supplier_name}
             placeholder="e.g. Acme Manufacturing Ltd"
             className="h-12 font-bold text-slate-700"
             required
@@ -121,6 +206,7 @@ export const QuickCreateSupplierModal: React.FC<QuickCreateSupplierModalProps> =
               type="email"
               value={form.contact_person_email}
               onChange={handleChange}
+              error={errors.contact_person_email}
               placeholder="contact@example.com"
               leftIcon={<Mail size={16} className="text-slate-400" />}
             />
@@ -131,6 +217,7 @@ export const QuickCreateSupplierModal: React.FC<QuickCreateSupplierModalProps> =
               name="contact_person_phone"
               value={form.contact_person_phone}
               onChange={handleChange}
+              error={errors.contact_person_phone}
               placeholder="+91 00000 00000"
               leftIcon={<Phone size={16} className="text-slate-400" />}
             />
@@ -162,23 +249,32 @@ export const QuickCreateSupplierModal: React.FC<QuickCreateSupplierModalProps> =
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <Input
-              label="Email Address" tooltip="At least one contact method (Email or Phone) is required."
+              label="Email Address"
+              required={!form.phone.trim()}
+              tooltip="At least one contact method (Email or Phone) is required."
               name="email"
               type="email"
               value={form.email}
               onChange={handleChange}
+              error={errors.email}
               placeholder="vendor@example.com"
               leftIcon={<Mail size={16} className="text-slate-400" />}
             />
             <Input
-              label="Phone Number" tooltip="At least one contact method (Email or Phone) is required."
+              label="Phone Number"
+              required={!form.email.trim()}
+              tooltip="At least one contact method (Email or Phone) is required."
               name="phone"
               value={form.phone}
               onChange={handleChange}
+              error={errors.phone}
               placeholder="+91 00000 00000"
               leftIcon={<Phone size={16} className="text-slate-400" />}
             />
           </div>
+          <p className="text-[11px] text-slate-500 -mt-3">
+            Provide at least one contact method — <span className="font-semibold text-slate-700">Email Address</span> or <span className="font-semibold text-slate-700">Phone Number</span>.
+          </p>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <Input
               label="City (optional)"
@@ -414,9 +510,17 @@ export const QuickCreateSupplierModal: React.FC<QuickCreateSupplierModalProps> =
   ];
 
   const handleSubmit = async () => {
-    if (!form.supplier_name) {
+    if (!form.supplier_name.trim()) {
       return showToast("Supplier name is required", "error");
     }
+    if (!validateReachStep()) {
+      return;
+    }
+
+    const emailTrimmed = form.email.trim();
+    const phoneTrimmed = form.phone.trim();
+    const contactEmailTrimmed = form.contact_person_email.trim();
+    const contactPhoneTrimmed = form.contact_person_phone.trim();
 
     setSubmitting(true);
     try {
@@ -431,14 +535,14 @@ export const QuickCreateSupplierModal: React.FC<QuickCreateSupplierModalProps> =
 
       const payload: any = {
         shop_id: SHOP_ID,
-        name: form.supplier_name,
-        email: form.email && form.email.includes("@") ? form.email : null,
-        mobile_number: form.phone,
+        name: form.supplier_name.trim(),
+        email: emailTrimmed || undefined,
+        mobile_number: phoneTrimmed || undefined,
         gst_no: form.gst_number,
         contact_infos: {
           name: form.contact_person,
-          email: form.contact_person_email || (form.email && form.email.includes("@") ? form.email : null),
-          mobile_number: form.contact_person_phone || form.phone,
+          email: contactEmailTrimmed || emailTrimmed || undefined,
+          mobile_number: contactPhoneTrimmed || phoneTrimmed || undefined,
           type: form.type,
         },
         location_infos: {
@@ -501,6 +605,7 @@ export const QuickCreateSupplierModal: React.FC<QuickCreateSupplierModalProps> =
       title="Quick Supplier Registration"
       steps={steps}
       onSubmit={handleSubmit}
+      onBeforeNext={handleBeforeNext}
       isSubmitting={submitting}
       submitLabel="Register Supplier"
       size="lg"

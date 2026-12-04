@@ -46,12 +46,24 @@ const CustomerCreateModal: React.FC<CustomerCreateModalProps> = ({
 
   const validate = () => {
     const newErrors: Record<string, string> = {};
-    if (!formData.name.trim()) newErrors.name = "Full name is required";
-    if (!formData.mobile_number.trim()) newErrors.mobile_number = "Mobile number is required";
-    else if (!/^\d{10}$/.test(formData.mobile_number.trim())) newErrors.mobile_number = "Enter a valid 10-digit number";
-    
-    if (formData.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email.trim())) newErrors.email = "Enter a valid email address";
-    
+    const nameTrimmed = formData.name.trim();
+    const mobileTrimmed = formData.mobile_number.trim();
+    const emailTrimmed = formData.email.trim();
+
+    if (!nameTrimmed) newErrors.name = "Full name is required";
+
+    if (!mobileTrimmed && !emailTrimmed) {
+      newErrors.mobile_number = "Mobile number or email is required";
+      newErrors.email = "Email or mobile number is required";
+    } else {
+      if (mobileTrimmed && !/^\d{10}$/.test(mobileTrimmed)) {
+        newErrors.mobile_number = "Enter a valid 10-digit number";
+      }
+      if (emailTrimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed)) {
+        newErrors.email = "Enter a valid email address";
+      }
+    }
+
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -59,7 +71,12 @@ const CustomerCreateModal: React.FC<CustomerCreateModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (validate()) {
-      onCreated(formData);
+      onCreated({
+        ...formData,
+        name: formData.name.trim(),
+        mobile_number: formData.mobile_number.trim() || undefined,
+        email: formData.email.trim() || undefined,
+      });
     }
   };
 
@@ -118,42 +135,67 @@ const CustomerCreateModal: React.FC<CustomerCreateModalProps> = ({
           </div>
 
           {/* Contact Group */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Mobile Field */}
-            <div className="space-y-1.5">
-              <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
-                <Phone size={12} className="text-indigo-400" />
-                Mobile <span className="text-rose-500">*</span>
-              </label>
-              <input 
-                type="text"
-                value={formData.mobile_number}
-                onChange={e => setFormData({ ...formData, mobile_number: e.target.value })}
-                placeholder="10 Digit Number"
-                className={`w-full h-11 px-4 bg-slate-50 border rounded-xl text-[14px] sm:text-[13px] font-bold text-slate-700 outline-none transition-all placeholder:text-slate-300 ${
-                  errors.mobile_number ? "border-rose-300 bg-rose-50/30 ring-4 ring-rose-500/5" : "border-slate-200 focus:border-indigo-400 focus:bg-white focus:ring-4 focus:ring-indigo-500/5"
-                }`}
-              />
-              {errors.mobile_number && <p className="text-[10px] font-bold text-rose-500 mt-1 flex items-center gap-1 animate-in fade-in slide-in-from-left-2"><Info size={10} /> {errors.mobile_number}</p>}
-            </div>
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Mobile Field */}
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
+                  <Phone size={12} className="text-indigo-400" />
+                  Mobile {!formData.email.trim() && <span className="text-rose-500">*</span>}
+                </label>
+                <input 
+                  type="text"
+                  value={formData.mobile_number}
+                  onChange={e => {
+                    setFormData({ ...formData, mobile_number: e.target.value });
+                    if (errors.mobile_number || errors.email) {
+                      setErrors(prev => {
+                        const next = { ...prev };
+                        delete next.mobile_number;
+                        delete next.email;
+                        return next;
+                      });
+                    }
+                  }}
+                  placeholder="10 Digit Number"
+                  className={`w-full h-11 px-4 bg-slate-50 border rounded-xl text-[14px] sm:text-[13px] font-bold text-slate-700 outline-none transition-all placeholder:text-slate-300 ${
+                    errors.mobile_number ? "border-rose-300 bg-rose-50/30 ring-4 ring-rose-500/5" : "border-slate-200 focus:border-indigo-400 focus:bg-white focus:ring-4 focus:ring-indigo-500/5"
+                  }`}
+                />
+                {errors.mobile_number && <p className="text-[10px] font-bold text-rose-500 mt-1 flex items-center gap-1 animate-in fade-in slide-in-from-left-2"><Info size={10} /> {errors.mobile_number}</p>}
+              </div>
 
-            {/* Email Field */}
-            <div className="space-y-1.5">
-              <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
-                <Mail size={12} className="text-indigo-400" />
-                Email <span className="text-slate-400 text-[10px] font-normal">(optional)</span>
-              </label>
-              <input 
-                type="email"
-                value={formData.email}
-                onChange={e => setFormData({ ...formData, email: e.target.value })}
-                placeholder="Ex: john@company.com"
-                className={`w-full h-11 px-4 bg-slate-50 border rounded-xl text-[13px] font-bold text-slate-700 outline-none transition-all placeholder:text-slate-300 ${
-                  errors.email ? "border-rose-300 bg-rose-50/30 ring-4 ring-rose-500/5" : "border-slate-200 focus:border-indigo-400 focus:bg-white focus:ring-4 focus:ring-indigo-500/5"
-                }`}
-              />
-              {errors.email && <p className="text-[10px] font-bold text-rose-500 mt-1 flex items-center gap-1 animate-in fade-in slide-in-from-left-2"><Info size={10} /> {errors.email}</p>}
+              {/* Email Field */}
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
+                  <Mail size={12} className="text-indigo-400" />
+                  Email {!formData.mobile_number.trim() && <span className="text-rose-500">*</span>}
+                </label>
+                <input 
+                  type="email"
+                  value={formData.email}
+                  onChange={e => {
+                    setFormData({ ...formData, email: e.target.value });
+                    if (errors.mobile_number || errors.email) {
+                      setErrors(prev => {
+                        const next = { ...prev };
+                        delete next.mobile_number;
+                        delete next.email;
+                        return next;
+                      });
+                    }
+                  }}
+                  placeholder="Ex: john@company.com"
+                  className={`w-full h-11 px-4 bg-slate-50 border rounded-xl text-[13px] font-bold text-slate-700 outline-none transition-all placeholder:text-slate-300 ${
+                    errors.email ? "border-rose-300 bg-rose-50/30 ring-4 ring-rose-500/5" : "border-slate-200 focus:border-indigo-400 focus:bg-white focus:ring-4 focus:ring-indigo-500/5"
+                  }`}
+                />
+                {errors.email && <p className="text-[10px] font-bold text-rose-500 mt-1 flex items-center gap-1 animate-in fade-in slide-in-from-left-2"><Info size={10} /> {errors.email}</p>}
+              </div>
             </div>
+            <p className="text-[10px] text-slate-400 font-medium px-0.5">
+              Provide at least one contact method (Mobile or Email).
+            </p>
           </div>
 
           {/* Account Status Switch */}

@@ -17,7 +17,30 @@ export const CreateEmployeeForm = () => {
 
   const handleSubmit = async (data: Record<string, any>) => {
     setSuccessData(null);
-    const response = await employee.createEmployee(data);
+    const email = String(data.email || '').trim();
+    const mobile = String(data.mobile_number || '').trim();
+
+    if (!email) {
+      throw new Error('Please enter an email address.');
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    if (!mobile) {
+      throw new Error('Please enter a mobile number.');
+    }
+    const digits = mobile.replace(/\D/g, '');
+    if (!/^[+\d\s\-()]+$/.test(mobile) || digits.length < 10 || digits.length > 15) {
+      throw new Error('Please enter a valid mobile number (at least 10 digits).');
+    }
+
+    const payload: Record<string, any> = {
+      ...data,
+      email,
+      mobile_number: mobile,
+    };
+
+    const response = await employee.createEmployee(payload);
     setSuccessData(response.datas);
   };
 

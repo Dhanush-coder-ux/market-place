@@ -171,7 +171,7 @@ const PurchaseForm = () => {
 
     const grandTotal = subtotal + totalGst;
     const paid = Number(payment.amountPaid) || 0;
-    const outstanding = grandTotal - paid;
+    const outstanding = Math.max(0, Math.round((grandTotal - paid) * 100) / 100);
 
     // Per-product charge allocation
     const allocations = products.map(p => {
@@ -202,6 +202,20 @@ const PurchaseForm = () => {
 
     return { totalQty, subtotal, totalGst, gstBreakdown, totalCharges, grandTotal, outstanding, allocations };
   }, [products, charges, payment.amountPaid, costMethod, gstMode]);
+
+  const maxPayable = Math.round(stats.grandTotal * 100) / 100;
+
+  useEffect(() => {
+    if (loadingData) return;
+    if (payment.method === "NONE" || payment.amountPaid === "" || payment.amountPaid === null || payment.amountPaid === undefined) return;
+    const numericPaid = Number(payment.amountPaid);
+    if (!isNaN(numericPaid) && numericPaid > maxPayable) {
+      setPayment((prev) => ({
+        ...prev,
+        amountPaid: maxPayable > 0 ? maxPayable : "",
+      }));
+    }
+  }, [maxPayable, loadingData, payment.method, payment.amountPaid]);
 
   // --- Load Existing Purchase, Draft, and Custom Field values ---
   useEffect(() => {
@@ -530,6 +544,14 @@ const PurchaseForm = () => {
       return;
     }
 
+    if (payment.method !== "NONE" && Number(payment.amountPaid) > maxPayable) {
+      showToast(
+        `Paid amount cannot exceed Grand Total (₹${maxPayable.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}).`,
+        "error"
+      );
+      return;
+    }
+
     const unselected = products.find(p => !p.inventory_id && p.name);
     if (unselected) {
       showToast(`Product "${unselected.name}" was not selected from inventory. Please search and select it.`, "error");
@@ -585,9 +607,6 @@ const PurchaseForm = () => {
           : rawCostPrice;
 
         const rowBaseCost = baseCost;
-        const rowGstPerUnit = gstMode === "inclusive"
-          ? rawCostPrice - rowBaseCost
-          : rawCostPrice * (gstRate / 100);
 
         let allocated = 0;
         if (costMethod === "By Unit" && stats.totalQty > 0) {
@@ -607,9 +626,8 @@ const PurchaseForm = () => {
         }
 
         // 💡 Landed Buy Price & Margin Calculation:
-        // - Registered shop: GST is claimed via Input Tax Credit (ITC), so landed cost = baseCost + allocated
-        // - Non-registered shop: GST is an incurred cost, so landed cost = baseCost + GST + allocated
-        const costForSp = isGstRegistered ? rowBaseCost : (rowBaseCost + rowGstPerUnit);
+        // Margin uses the buy price base amount (excluding GST) + allocated charges
+        const costForSp = rowBaseCost;
         const netCostForSp = costForSp + allocated;
 
         let finalSellPrice = 0;
@@ -765,7 +783,7 @@ const PurchaseForm = () => {
       isSubmittingRef.current = false;
       setSubmitting(false);
     }
-  }, [purchaseDetails, products, charges, payment, supplierDetails, id, showToast, navigate, searchParams, costMethod, stats, purchaseType, gstMode]);
+  }, [purchaseDetails, products, charges, payment, supplierDetails, id, showToast, navigate, searchParams, costMethod, stats, purchaseType, gstMode, maxPayable, isGstRegistered]);
 
   // --- Header Actions ---
   useEffect(() => {
@@ -1262,6 +1280,9 @@ const PurchaseForm = () => {
                           <span className="absolute left-3 top-1/2 -translate-y-1/2 text-emerald-600 text-sm font-medium">₹</span>
                           <input
                             type="number"
+                            min={0}
+                            max={maxPayable}
+                            step="any"
                             placeholder="0"
                             className="w-full h-11 pl-8 pr-3 bg-white border border-emerald-200 rounded-lg text-sm font-medium text-emerald-700 outline-none focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/20 transition-all tabular-nums shadow-sm"
                             value={payment.amountPaid === 0 || payment.amountPaid === "0" ? "" : payment.amountPaid}
@@ -1270,7 +1291,34 @@ const PurchaseForm = () => {
                                 setPayment({ ...payment, amountPaid: "" });
                               }
                             }}
-                            onChange={(e) => setPayment({ ...payment, amountPaid: e.target.value })}
+                            onKeyDown={(e) => {
+                              if (e.key === "-" || e.key === "+" || e.key === "e" || e.key === "E") {
+                                e.preventDefault();
+                              }
+                            }}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              if (raw === "") {
+                                setPayment({ ...payment, amountPaid: "" });
+                                return;
+                              }
+                              const num = Number(raw);
+                              if (isNaN(num) || num < 0) return;
+                              if (num > maxPayable) {
+                                const prevNum = Number(payment.amountPaid) || 0;
+                                setPayment({ ...payment, amountPaid: maxPayable > 0 ? String(maxPayable) : "" });
+                                if (maxPayable === 0 || prevNum < maxPayable) {
+                                  showToast(
+                                    maxPayable > 0
+                                      ? `Paid amount cannot exceed Grand Total (₹${maxPayable.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}).`
+                                      : "Please add items with a valid amount before entering payment.",
+                                    "warning"
+                                  );
+                                }
+                                return;
+                              }
+                              setPayment({ ...payment, amountPaid: raw });
+                            }}
                           />
                         </div>
                       </div>

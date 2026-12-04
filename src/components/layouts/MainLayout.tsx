@@ -308,9 +308,9 @@ const MainLayoutContent = () => {
 
   return (
     <div className="h-screen h-[100dvh] max-h-[100dvh] w-full flex overflow-hidden bg-slate-50 relative">
-      {/* Sidebar — full viewport height left column, hidden on mobile */}
+      {/* Floating Sidebar — left column with viewport clearance, hidden on mobile */}
       {!hideNav && (
-        <div className="hidden md:flex flex-shrink-0 h-full">
+        <div className="hidden md:flex flex-shrink-0 h-full py-3 pl-3 pr-3.5">
           <Sidebar links={sidebarLinks} />
         </div>
       )}

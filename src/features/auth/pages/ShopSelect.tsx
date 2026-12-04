@@ -17,6 +17,7 @@ import {
 import { setShopId } from "@/services/endpoints";
 import { fetchMyShops } from "@/services/api/shopHelpers";
 import { useToast } from "@/context/ToastContext";
+import { resolveAssetUrl } from "@/utils/assetUrl";
 
 interface ShopItem {
   id: string;
@@ -259,7 +260,7 @@ const ShopSelect = () => {
                       <div className="w-10 h-10 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-sm shadow-xs shrink-0 overflow-hidden border border-slate-100 group-hover:scale-105 transition-transform">
                         {shop.logo_url ? (
                           <img
-                            src={shop.logo_url}
+                            src={resolveAssetUrl(shop.logo_url)}
                             alt={shop.name}
                             className="w-full h-full object-cover"
                           />

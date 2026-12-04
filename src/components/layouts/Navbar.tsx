@@ -31,6 +31,7 @@ import { usePWAInstall } from "@/hooks/usePWAInstall";
 import { DesktopInstallModal } from "@/components/common/DesktopInstallModal";
 import { useKeyboardShortcuts } from "@/context/KeyboardShortcutsContext";
 import KeyboardKey from "@/components/common/KeyboardKey";
+import { resolveAssetUrl } from "@/utils/assetUrl";
 
 // -----------------------------
 // Route Config
@@ -95,10 +96,10 @@ export const Navbar = () => {
           setCurrentShopId(shop.id);
           setShopId(shop.id);
           localStorage.setItem("shop_id", shop.id);
-          setSelectedShop({ name: shop.name, initial: shop.name.charAt(0).toUpperCase(), logo_url: shop.logo_url });
+          setSelectedShop({ name: shop.name, initial: shop.name.charAt(0).toUpperCase(), logo_url: resolveAssetUrl(shop.logo_url) });
           localStorage.setItem("shop_name", shop.name);
           if (shop.logo_url) {
-            localStorage.setItem("shop_logo", shop.logo_url);
+            localStorage.setItem("shop_logo", resolveAssetUrl(shop.logo_url));
           } else {
             localStorage.removeItem("shop_logo");
           }
@@ -124,7 +125,7 @@ export const Navbar = () => {
     localStorage.setItem("shop_id", shop.id);
     localStorage.setItem("shop_name", shop.name);
     if (shop.logo_url) {
-      localStorage.setItem("shop_logo", shop.logo_url);
+      localStorage.setItem("shop_logo", resolveAssetUrl(shop.logo_url));
     } else {
       localStorage.removeItem("shop_logo");
     }

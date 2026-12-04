@@ -26,93 +26,8 @@ export interface ShopReviewSummary {
   star_counts?: Record<string, number>;
 }
 
-// ─── Graceful Fallback Reviews (12 reviews, 4.8 avg) ─────────────────────────
-export const FALLBACK_REVIEWS: CustomerReview[] = [
-  {
-    user_id: "usr_101",
-    user_name: "Priya Sharma",
-    rating: 5,
-    review_text: "Excellent quality groceries and very fast delivery! Everything was fresh and neatly packed.",
-    timestamp: "2026-03-24T10:15:00.000Z",
-  },
-  {
-    user_id: "usr_102",
-    user_name: "Rajesh Kumar",
-    rating: 5,
-    review_text: "Best store in the neighborhood. Highly reliable stock, polite staff, and super quick pickup service.",
-    timestamp: "2026-03-21T14:30:00.000Z",
-  },
-  {
-    user_id: "usr_103",
-    user_name: "Ananya Sundaram",
-    rating: 5,
-    review_text: "Super clean packaging, fresh fruits and veggies. Customer support was very helpful with my order questions.",
-    timestamp: "2026-03-18T09:45:00.000Z",
-  },
-  {
-    user_id: "usr_104",
-    user_name: "Karthik Raja",
-    rating: 4,
-    review_text: "Good collection of daily essentials and snacks. Delivery took 5 mins more than expected, but items were intact.",
-    timestamp: "2026-03-15T18:20:00.000Z",
-  },
-  {
-    user_id: "usr_105",
-    user_name: "Sneha Patel",
-    rating: 5,
-    review_text: "Ordered dairy and baking supplies. Extremely fresh and reasonable pricing compared to other places.",
-    timestamp: "2026-03-11T12:05:00.000Z",
-  },
-  {
-    user_id: "usr_106",
-    user_name: "Venkatesh S",
-    rating: 5,
-    review_text: "Great experience shopping here. The digital store makes reordering monthly groceries effortless.",
-    timestamp: "2026-03-08T16:40:00.000Z",
-  },
-  {
-    user_id: "usr_107",
-    user_name: "Deepa Mohan",
-    rating: 4,
-    review_text: "Very satisfied with the product range and fast checkout. Will definitely order regularly.",
-    timestamp: "2026-03-02T11:10:00.000Z",
-  },
-  {
-    user_id: "usr_108",
-    user_name: "Arun Prakash",
-    rating: 5,
-    review_text: "Top-notch service. Received organic veggies fresh as if handpicked from the farm this morning.",
-    timestamp: "2026-02-27T08:50:00.000Z",
-  },
-  {
-    user_id: "usr_109",
-    user_name: "Meera Krishnan",
-    rating: 5,
-    review_text: "Always my go-to shop for weekly groceries. Accurate item weights and neat, secure packaging.",
-    timestamp: "2026-02-21T17:15:00.000Z",
-  },
-  {
-    user_id: "usr_110",
-    user_name: "Gokul Nathan",
-    rating: 4,
-    review_text: "Wide variety of products and very friendly store staff. Smooth digital payments too.",
-    timestamp: "2026-02-14T13:25:00.000Z",
-  },
-  {
-    user_id: "usr_111",
-    user_name: "Bhavani R",
-    rating: 5,
-    review_text: "Delivered within 30 minutes! Prompt and professional service every single time.",
-    timestamp: "2026-02-09T19:00:00.000Z",
-  },
-  {
-    user_id: "usr_112",
-    user_name: "Senthil Kumar",
-    rating: 5,
-    review_text: "Excellent shopping experience with high quality goods and honest pricing.",
-    timestamp: "2026-02-01T10:00:00.000Z",
-  },
-];
+// No hardcoded mock/fallback reviews — new stores start with 0 reviews until real customers submit feedback.
+export const FALLBACK_REVIEWS: CustomerReview[] = [];
 
 interface CustomerReviewsModalProps {
   isOpen: boolean;
@@ -134,7 +49,7 @@ export const CustomerReviewsModal: React.FC<CustomerReviewsModalProps> = ({
   initialReviewsCount,
 }) => {
   const [reviews, setReviews] = useState<CustomerReview[]>(
-    initialReviews && initialReviews.length > 0 ? initialReviews : FALLBACK_REVIEWS
+    initialReviews && initialReviews.length > 0 ? initialReviews : []
   );
   const [loading, setLoading] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -181,11 +96,12 @@ export const CustomerReviewsModal: React.FC<CustomerReviewsModalProps> = ({
 
         if (loadedReviews.length > 0) {
           setReviews(loadedReviews);
+        } else if (Array.isArray(reviewsRes?.data ?? reviewsRes)) {
+          setReviews([]);
         } else if (initialReviews && initialReviews.length > 0) {
           setReviews(initialReviews);
         } else {
-          // Fallback to sample reviews
-          setReviews(FALLBACK_REVIEWS);
+          setReviews([]);
         }
       } catch (err) {
         console.error("Failed to fetch shop reviews:", err);
@@ -193,7 +109,7 @@ export const CustomerReviewsModal: React.FC<CustomerReviewsModalProps> = ({
           setReviews(
             initialReviews && initialReviews.length > 0
               ? initialReviews
-              : FALLBACK_REVIEWS
+              : []
           );
         }
       } finally {
@@ -213,8 +129,8 @@ export const CustomerReviewsModal: React.FC<CustomerReviewsModalProps> = ({
     const total = reviews.length;
     if (total === 0) {
       return {
-        averageRating: initialAverageRating || 0,
-        totalReviews: initialReviewsCount || 0,
+        averageRating: loading ? (initialAverageRating || 0) : 0,
+        totalReviews: loading ? (initialReviewsCount || 0) : 0,
         ratingCounts: { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 },
       };
     }
@@ -233,7 +149,7 @@ export const CustomerReviewsModal: React.FC<CustomerReviewsModalProps> = ({
       totalReviews: total,
       ratingCounts: counts,
     };
-  }, [reviews, initialAverageRating, initialReviewsCount]);
+  }, [reviews, initialAverageRating, initialReviewsCount, loading]);
 
   // Filtered reviews based on search & rating chip
   const filteredReviews = useMemo(() => {

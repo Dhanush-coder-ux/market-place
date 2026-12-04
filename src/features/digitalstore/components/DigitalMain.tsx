@@ -15,7 +15,8 @@ import { SHOP_ID } from "@/services/endpoints";
 import ProductDashboard from "../pages/StoreProductManagement";
 import Announcements from "../pages/Announcement";
 import { StoreSettingsLayout } from "./StoreSettingsLayout";
-import { CustomerReviewsModal, CustomerReview, FALLBACK_REVIEWS } from "./CustomerReviewsModal";
+import { CustomerReviewsModal, CustomerReview } from "./CustomerReviewsModal";
+import { resolveAssetUrl } from "@/utils/assetUrl";
 
 type TabType = "Announcements" | "Products" | "Settings";
 
@@ -115,7 +116,7 @@ const getShopBannerUrl = (shopData?: ShopData | null): string => {
       candidate !== "null" &&
       candidate !== "undefined"
     ) {
-      return candidate.trim();
+      return resolveAssetUrl(candidate.trim());
     }
   }
 
@@ -296,9 +297,9 @@ const DigitalMain = () => {
   const [updatingVisibility, setUpdatingVisibility] = useState(false);
 
   // Reviews state
-  const [reviewsCount, setReviewsCount] = useState<number>(12);
-  const [averageRating, setAverageRating] = useState<number>(4.8);
-  const [reviewsList, setReviewsList] = useState<CustomerReview[]>(FALLBACK_REVIEWS);
+  const [reviewsCount, setReviewsCount] = useState<number>(0);
+  const [averageRating, setAverageRating] = useState<number>(0);
+  const [reviewsList, setReviewsList] = useState<CustomerReview[]>([]);
 
   const handleCopyStoreUrl = () => {
     const storeUrl =
@@ -392,10 +393,12 @@ const DigitalMain = () => {
             );
             if (withImg)
               setFallbackImg(
-                withImg.image_url ||
-                  withImg.image ||
-                  withImg.datas?.image_url ||
-                  withImg.datas?.image
+                resolveAssetUrl(
+                  withImg.image_url ||
+                    withImg.image ||
+                    withImg.datas?.image_url ||
+                    withImg.datas?.image
+                )
               );
           }
 
@@ -407,13 +410,18 @@ const DigitalMain = () => {
           }
 
           // Process reviews & summary
+          let summaryCount = 0;
+          let summaryAvg = 0;
           if (summaryRes.status === "fulfilled") {
             const sumData = summaryRes.value?.data ?? summaryRes.value;
-            if (sumData && typeof sumData.review_count === "number" && sumData.review_count > 0) {
-              setReviewsCount(sumData.review_count);
-              if (typeof sumData.average_rating === "number") {
-                setAverageRating(sumData.average_rating);
-              }
+            if (sumData && typeof sumData.review_count === "number") {
+              summaryCount = sumData.review_count;
+              summaryAvg =
+                sumData.review_count > 0 && typeof sumData.average_rating === "number"
+                  ? sumData.average_rating
+                  : 0;
+              setReviewsCount(summaryCount);
+              setAverageRating(summaryAvg);
             }
           }
 
@@ -425,14 +433,14 @@ const DigitalMain = () => {
               const avg = rawRev.reduce((acc: number, r: any) => acc + Number(r.rating || 0), 0) / rawRev.length;
               setAverageRating(Number(avg.toFixed(1)));
             } else {
-              setReviewsList(FALLBACK_REVIEWS);
-              setReviewsCount(FALLBACK_REVIEWS.length);
-              setAverageRating(4.8);
+              setReviewsList([]);
+              setReviewsCount(summaryCount);
+              setAverageRating(summaryAvg);
             }
           } else {
-            setReviewsList(FALLBACK_REVIEWS);
-            setReviewsCount(FALLBACK_REVIEWS.length);
-            setAverageRating(4.8);
+            setReviewsList([]);
+            setReviewsCount(summaryCount);
+            setAverageRating(summaryAvg);
           }
         } else {
           setNeedsSetup(true);
@@ -504,13 +512,14 @@ const DigitalMain = () => {
   }
 
   const initials = shop.name?.charAt(0)?.toUpperCase() ?? "S";
-  const logoUrl =
+  const logoUrl = resolveAssetUrl(
     shop.logo_url ||
     shop.logoUrl ||
     shop.logo ||
     shop.additional_infos?.logo_url ||
     shop.additional_infos?.logo ||
-    fallbackImg;
+    fallbackImg
+  );
 
   return (
     <div
@@ -641,7 +650,7 @@ const DigitalMain = () => {
                       className="fill-amber-400 text-amber-400 shrink-0 group-hover:scale-110 transition-transform"
                     />
                     <span className="font-bold">
-                      {averageRating > 0 ? averageRating.toFixed(1) : "4.8"}
+                      {reviewsCount > 0 && averageRating > 0 ? averageRating.toFixed(1) : "0.0"}
                     </span>
                     <span className="text-white/80 font-normal">
                       ({reviewsCount} {reviewsCount === 1 ? "review" : "reviews"})

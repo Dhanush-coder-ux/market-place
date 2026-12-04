@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { RightSidebarFilter } from "@/components/common/RightSidebarFilter";
 import { SearchBar } from "@/components/ui";
+import { resolveAssetUrl } from "@/utils/assetUrl";
 
 interface Step3Props {
   form: StoreFormData;
@@ -90,9 +91,9 @@ const getProductPrices = (p: any) => {
 
 const getProductImage = (p: any): string | null => {
   if (!p) return null;
-  if (Array.isArray(p.image_url) && p.image_url.length > 0 && p.image_url[0]) return p.image_url[0];
-  if (typeof p.image_url === "string" && p.image_url) return p.image_url;
-  if (Array.isArray(p.images) && p.images.length > 0 && p.images[0]) return p.images[0];
+  if (Array.isArray(p.image_url) && p.image_url.length > 0 && p.image_url[0]) return resolveAssetUrl(p.image_url[0]);
+  if (typeof p.image_url === "string" && p.image_url) return resolveAssetUrl(p.image_url);
+  if (Array.isArray(p.images) && p.images.length > 0 && p.images[0]) return resolveAssetUrl(p.images[0]);
   return null;
 };
 

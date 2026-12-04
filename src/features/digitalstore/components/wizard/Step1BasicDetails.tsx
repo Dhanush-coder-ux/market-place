@@ -5,6 +5,7 @@ import { StoreFormData } from "@/features/digitalstore/type";
 import { MapPin, ImagePlus, AlertTriangle, X, Camera, Store, Tag, Building2, Loader2, CheckCircle2 } from "lucide-react";
 import LocationMapPicker from "@/components/ui/LocationMapPicker";
 import { shopApi } from "@/services/api/shop";
+import { resolveAssetUrl } from "@/utils/assetUrl";
 
 interface Step1Props {
   form: StoreFormData;
@@ -149,9 +150,21 @@ export default function Step1BasicDetails({ form, setForm, errors, setErrors }: 
       setStatus("uploading");
       try {
         const res: any = await shopApi.uploadShopImage(file, type, existingShopId);
-        const uploadedUrl = res?.data?.url || res?.data?.image_url || res?.data?.banner_url || res?.url;
-        if (type === 'banner' && uploadedUrl) {
-          localStorage.setItem("shop_banner", uploadedUrl);
+        const rawUploaded =
+          res?.data?.url ||
+          res?.data?.image_url ||
+          (type === "logo" ? res?.data?.logo_url : res?.data?.banner_url) ||
+          res?.data?.banner_url ||
+          res?.data?.logo_url ||
+          res?.url;
+        const uploadedUrl = resolveAssetUrl(rawUploaded);
+        if (uploadedUrl) {
+          if (type === "logo") {
+            setForm((prev) => ({ ...prev, logoPreview: uploadedUrl }));
+          } else {
+            setForm((prev) => ({ ...prev, bannerPreview: uploadedUrl }));
+            localStorage.setItem("shop_banner", uploadedUrl);
+          }
         }
         setStatus("done");
         setTimeout(() => setStatus("idle"), 2500);

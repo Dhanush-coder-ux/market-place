@@ -26,6 +26,7 @@ import Loader from "@/components/common/Loader";
 import { NavigationBlocker } from "@/components/common/NavigationBlocker";
 import { DigitalStoreActionBar } from "@/features/digitalstore/components/DigitalStoreActionBar";
 import { DeleteShopModal } from "@/features/Setting/components/DeleteShopModal";
+import { resolveAssetUrl } from "@/utils/assetUrl";
 
 interface ShopProfileFormProps {
   editPath?: string;
@@ -94,8 +95,8 @@ export const ShopProfileForm: React.FC<ShopProfileFormProps> = ({ editPath }) =>
   const name = rawShop?.name || "InventQ Merchant";
   const tagline = rawShop?.tagline || "";
   const description = rawShop?.description || "";
-  const logoUrl = rawShop?.logo_url || "";
-  const bannerUrl = rawShop?.banner_url || "";
+  const logoUrl = resolveAssetUrl(rawShop?.logo_url || "");
+  const bannerUrl = resolveAssetUrl(rawShop?.banner_url || "");
   const categories: string[] = Array.isArray(rawShop?.categories) ? rawShop.categories : [];
   const address = rawShop?.address || {};
   const businessInfos = rawShop?.business_infos || {};

@@ -8,6 +8,7 @@ import { employeeApi } from "@/services/api/employee";
 import { inventoryApi } from "@/services/api/inventory";
 import { SHOP_ID } from "@/services/endpoints";
 import { useHeader } from "@/context/HeaderContext";
+import { resolveAssetUrl } from "@/utils/assetUrl";
 
 // Import steps
 import Step1BasicDetails from "../components/wizard/Step1BasicDetails";
@@ -147,14 +148,16 @@ export default function StoreSetupWizard({ existingData }: { existingData?: Part
               longitude: s.address?.longitude || prev.longitude,
               gstRegistered: !!s.business_infos?.gst_infos?.registered,
               gstNumber: s.business_infos?.gst_infos?.number || "",
-              logoPreview: s.logo_url || (s as any).logoUrl || (s as any).logo || prev.logoPreview,
+              logoPreview: resolveAssetUrl(s.logo_url || (s as any).logoUrl || (s as any).logo) || prev.logoPreview,
               bannerPreview:
-                s.banner_url ||
-                (s as any).bannerUrl ||
-                (s as any).banner ||
-                s.additional_infos?.banner_url ||
-                s.additional_infos?.banner ||
-                localStorage.getItem("shop_banner") ||
+                resolveAssetUrl(
+                  s.banner_url ||
+                  (s as any).bannerUrl ||
+                  (s as any).banner ||
+                  s.additional_infos?.banner_url ||
+                  s.additional_infos?.banner ||
+                  localStorage.getItem("shop_banner")
+                ) ||
                 prev.bannerPreview,
               contactEmail: s.additional_infos?.emails?.[0] || prev.contactEmail,
               contactPhone: s.additional_infos?.mobile_numbers?.[0] || prev.contactPhone,
@@ -233,7 +236,7 @@ export default function StoreSetupWizard({ existingData }: { existingData?: Part
       if (form.banner instanceof File) {
         try {
           const res: any = await shop.uploadShopImage(form.banner, "banner", currentShopId);
-          const uploadedUrl = res?.data?.url || res?.data?.image_url || res?.data?.banner_url || res?.url;
+          const uploadedUrl = resolveAssetUrl(res?.data?.url || res?.data?.image_url || res?.data?.banner_url || res?.url);
           if (uploadedUrl) {
             localStorage.setItem("shop_banner", uploadedUrl);
           }
@@ -415,7 +418,7 @@ export default function StoreSetupWizard({ existingData }: { existingData?: Part
         if (form.banner instanceof File) {
           try {
             const res: any = await shop.uploadShopImage(form.banner, "banner", newShopId);
-            const uploadedUrl = res?.data?.url || res?.data?.image_url || res?.data?.banner_url || res?.url;
+            const uploadedUrl = resolveAssetUrl(res?.data?.url || res?.data?.image_url || res?.data?.banner_url || res?.url);
             if (uploadedUrl) {
               localStorage.setItem("shop_banner", uploadedUrl);
             }

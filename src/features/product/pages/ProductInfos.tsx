@@ -30,6 +30,7 @@ import { AntBadge } from "@/components/ui/AntBadge";
 import { PriceCell } from "@/components/common/PriceCell";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { getOutOfStockInactivationInfo, getOutOfStockBadgeClass } from "@/utils/outOfStockStatus";
+import { resolveAssetUrl } from "@/utils/assetUrl";
 
 // --- Helpers (logic unchanged) ---
 const formatCurrency = (amount?: any) => {
@@ -594,7 +595,7 @@ const ProductRow = React.memo(
               <div className="w-7 h-7 rounded-md bg-slate-100 flex items-center justify-center text-slate-600 text-[11px] font-semibold shrink-0 select-none overflow-hidden">
                 {(() => {
                   const imgUrl = (p as any).image_url || (p as any).image || datas.image_url || datas.image || datas.images;
-                  const singleUrl = Array.isArray(imgUrl) ? imgUrl[0] : imgUrl;
+                  const singleUrl = resolveAssetUrl(Array.isArray(imgUrl) ? imgUrl[0] : imgUrl);
                   return typeof singleUrl === "string" && singleUrl ? (
                     <img src={singleUrl} alt={productName} className="w-full h-full object-cover" />
                   ) : (
@@ -2007,7 +2008,7 @@ const ProductInfos = () => {
             filteredProducts.map((p: any) => {
                 const pDatas = p.additional_infos || p.datas || {};
                 const imgRaw = p.image_url || p.image || pDatas.image_url || pDatas.image || p.images?.[0];
-                const imgSrc = Array.isArray(imgRaw) ? imgRaw[0] : imgRaw;
+                const imgSrc = resolveAssetUrl(Array.isArray(imgRaw) ? imgRaw[0] : imgRaw);
                 const category = p.category_infos?.name || pDatas.category || p.category;
                 const sellPrice = p.pricing_infos?.sell_price ?? pDatas.sell_price ?? p.sell_price;
                 const buyPrice = p.pricing_infos?.buy_price ?? pDatas.buy_price ?? p.buy_price;

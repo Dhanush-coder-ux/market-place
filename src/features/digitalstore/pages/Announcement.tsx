@@ -12,6 +12,7 @@ import { SHOP_ID } from "@/services/endpoints";
 import { Switch } from "@/components/ui/switch";
 import { ReusableSelect } from "@/components/ui/ReusableSelect";
 import { DigitalStoreActionBar } from "../components/DigitalStoreActionBar";
+import { resolveAssetUrl } from "@/utils/assetUrl";
 
 // ─── Types & Configuration ──────────────────────────────────────────────────
 
@@ -293,7 +294,7 @@ export default function Announcements({ onCountChange }: AnnouncementsProps) {
       // Attempt upload to backend media/shop endpoint
       try {
         const res: any = await shop.uploadShopImage(file, "banner", activeShopId);
-        const uploadedUrl = res?.data?.url || res?.data?.image_url || res?.data?.banner_url || res?.url;
+        const uploadedUrl = resolveAssetUrl(res?.data?.url || res?.data?.image_url || res?.data?.banner_url || res?.url);
         if (uploadedUrl) {
           setImageUrl(uploadedUrl);
           showToast("Image uploaded successfully!", "success");
@@ -370,7 +371,7 @@ export default function Announcements({ onCountChange }: AnnouncementsProps) {
         date: d.schedule_at || d.created_at || new Date().toISOString(),
         type: apiToType(d.type),
         status: apiToStatus(d.status, d.schedule_at, d.expire_at),
-        imageUrl: d.image_url || d.banner_url || null,
+        imageUrl: resolveAssetUrl(d.image_url || d.banner_url || null) || null,
         schedule_at: d.schedule_at || null,
         expire_at: d.expire_at || null,
         is_pinned: d.is_pinned ?? false,

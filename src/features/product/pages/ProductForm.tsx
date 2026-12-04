@@ -30,6 +30,7 @@ import {
   generateCombinations,
 } from "../components/VariantManager";
 import { calculateProductEffectivePrice, formatINR, isShopGstRegistered } from "@/utils/pricing";
+import { resolveAssetUrl } from "@/utils/assetUrl";
 
 /* ─── TYPES ─────────────────────────────────────────────────────────── */
 
@@ -981,12 +982,14 @@ const ProductForm: React.FC<ProductFormProps> = ({ initialData: propInitialData 
                 parsedImgs = [rawImgs];
               }
             }
-            const validExisting = parsedImgs.filter((img): img is string =>
-              typeof img === "string" &&
-              img.trim() !== "" &&
-              !img.includes("placehold.co") &&
-              !img.includes("placeholder")
-            );
+            const validExisting = parsedImgs
+              .filter((img): img is string =>
+                typeof img === "string" &&
+                img.trim() !== "" &&
+                !img.includes("placehold.co") &&
+                !img.includes("placeholder")
+              )
+              .map((img) => resolveAssetUrl(img));
             setExistingImages(validExisting);
             setDeletedExistingImages([]);
 

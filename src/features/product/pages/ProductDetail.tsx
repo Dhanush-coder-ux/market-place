@@ -27,6 +27,7 @@ import { PriceCell } from "@/components/common/PriceCell";
 import { CurrencyIcon } from "@/components/common/CurrencyIcon";
 import { calculateProfitAndMargin, calculateTaxSplit } from "@/utils/pricing";
 import { getOutOfStockInactivationInfo, formatOutOfStockDate } from "@/utils/outOfStockStatus";
+import { resolveAssetUrl } from "@/utils/assetUrl";
 
 const isBoolTrue = (val: any): boolean => {
   if (val === true || val === 1) return true;
@@ -1339,7 +1340,9 @@ const ProductDetail = () => {
             combinations.forEach((v: any) => {
               if (v.image_url) imageUrls.push(v.image_url);
             });
-            const uniqueImages = [...new Set(imageUrls.filter(Boolean))];
+            const uniqueImages = [
+              ...new Set(imageUrls.map((u) => resolveAssetUrl(u)).filter(Boolean)),
+            ];
 
             return (
               <div className="space-y-4 animate-in fade-in slide-in-from-top-4 duration-500">

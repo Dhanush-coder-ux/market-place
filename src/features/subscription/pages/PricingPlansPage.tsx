@@ -395,8 +395,8 @@ const STYLES = `
   .pb-root .offer-desc { font-size: 12px; color: var(--muted); }
   
   /* notices */
-  .pb-root .amber-notice { background: #FEF3C7; border: 1px solid #FCD34D; border-radius: var(--r-s); padding: 12px 16px; font-size: 12px; color: #78350F; line-height: 1.5; margin-bottom: 24px; font-weight: 500; }
-  .pb-root .market-notice { background: #FFFBEB; border: 1px solid #FDE68A; border-radius: var(--r-s); padding: 14px 18px; font-size: 12px; color: #78350F; line-height: 1.6; margin-top: 18px; margin-bottom: 16px; }
+  .pb-root .amber-notice { background: linear-gradient(135deg, rgba(234, 244, 230, 0.78), rgba(213, 232, 208, 0.58)); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border: 1px solid rgba(40, 96, 56, 0.22); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75), 0 2px 10px -2px rgba(40, 96, 56, 0.08); border-radius: var(--r-s); padding: 12px 16px; font-size: 12px; color: #103020; line-height: 1.5; margin-bottom: 24px; font-weight: 500; }
+  .pb-root .market-notice { background: linear-gradient(135deg, rgba(234, 244, 230, 0.72), rgba(213, 232, 208, 0.52)); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border: 1px solid rgba(40, 96, 56, 0.22); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75), 0 2px 10px -2px rgba(40, 96, 56, 0.08); border-radius: var(--r-s); padding: 14px 18px; font-size: 12px; color: #103020; line-height: 1.6; margin-top: 18px; margin-bottom: 16px; }
   .pb-root .tax-disclaimer { text-align: center; font-size: 11px; color: var(--faint); margin-top: 14px; margin-bottom: 30px; }
 `;
 
@@ -1650,7 +1650,7 @@ const PricingPlansPage: React.FC<PricingPlansPageProps> = ({ isEmbedded = false 
 
             {/* Marketplace Notice Box */}
             <div className="market-notice">
-              <strong style={{ color: "#451A03" }}>Marketplace:</strong> No commission on retailer sales. Customers see the retailer's selling price; applicable delivery or payment-processing costs are handled separately according to the platform's payment and delivery terms.
+              <strong style={{ color: "#083020" }}>Marketplace:</strong> No commission on retailer sales. Customers see the retailer's selling price; applicable delivery or payment-processing costs are handled separately according to the platform's payment and delivery terms.
             </div>
 
             {/* Tax disclaimer */}
